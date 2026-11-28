@@ -18,10 +18,12 @@ const allianceSchema = new mongoose.Schema({
     theirReps: { type: String, default: 'N/A' },
     discordLink: { type: String, default: 'N/A' },
     robloxLink: { type: String, default: 'N/A' },
+    allianceServerLink: { type: String, default: 'N/A' },
     repRoleId: { type: String, default: null },
     ourRepRoleId: { type: String, default: null },
     welcomeChannelId: { type: String, default: null },
-    section: { type: String, enum: ['Restaurants', 'Cafes', 'Others'], required: true },
+    section: { type: String, enum: ['Restaurants', 'Cafes', 'Others'], required: false, default: null },
+    team: { type: Number, min: 1, max: 5, default: null },
     theirRepIds: [{ type: String }],
     ourRepIds: [{ type: String }],
     strikes: [
@@ -37,7 +39,7 @@ const allianceSchema = new mongoose.Schema({
             removedOn: String
         }
     ],
- notes: [
+    notes: [
         {
             number: Number,
             text: String,
@@ -110,12 +112,73 @@ const blacklistedUserSchema = new mongoose.Schema({
     addedAt: { type: Date, default: Date.now }
 });
 
-const Alliance = mongoose.models.Alliance || mongoose.model('Alliance', allianceSchema);
-const AllianceListMessage = mongoose.models.AllianceListMessage || mongoose.model('AllianceListMessage', allianceListMessageSchema);
-const DisciplinePending = mongoose.models.DisciplinePending || mongoose.model('DisciplinePending', disciplinePendingSchema);
-const StrikePending = mongoose.models.StrikePending || mongoose.model('StrikePending', strikePendingSchema);
-const QotdSchedule = mongoose.models.QotdSchedule || mongoose.model('QotdSchedule', qotdScheduleSchema);
-const AwarenessSchedule = mongoose.models.AwarenessSchedule || mongoose.model('AwarenessSchedule', awarenessScheduleSchema);
-const BlacklistedUser = mongoose.models.BlacklistedUser || mongoose.model('BlacklistedUser', blacklistedUserSchema);
+// Persists active /checkin sessions across bot restarts.
+const checkinSessionSchema = new mongoose.Schema({
+    channelId:        { type: String, required: true, unique: true },
+    groupName:        { type: String, required: true },
+    responded:        { type: Boolean, default: false },
+    confirmed:        { type: Boolean, default: false },
+    noResponse:       { type: Boolean, default: false },
+    reminder24Sent:   { type: Boolean, default: false },
+    messageId:        { type: String, default: null },
+    startedAt:        { type: Number, required: true },
+    trackingMessageId:{ type: String, default: null },
+    createdAt:        { type: Date, default: Date.now }
+});
 
-module.exports = { connectDB, Alliance, AllianceListMessage, DisciplinePending, StrikePending, QotdSchedule, AwarenessSchedule, BlacklistedUser };
+// Persists active /topost sessions across bot restarts.
+const topostSessionSchema = new mongoose.Schema({
+    key: { type: String, required: true, unique: true },
+    groupName: { type: String, required: true },
+    channelId: { type: String, required: true },
+    userId: { type: String, required: true },
+    responded: { type: Boolean, default: false },
+    confirmed: { type: Boolean, default: false },
+    noResponse: { type: Boolean, default: false },
+    reminder24Sent: { type: Boolean, default: false },
+    startedAt: { type: Number, required: true },
+    trackingMessageId: { type: String, default: null },
+    createdAt: { type: Date, default: Date.now }
+});
+
+// Tracks who has been sent a training invite DM — so we never ask again
+const trainingInviteSchema = new mongoose.Schema({
+    userId: { type: String, required: true, unique: true },
+    sentAt: { type: Date, default: Date.now },
+    response: { type: String, enum: ['yes', 'no', 'pending'], default: 'pending' },
+    respondedAt: { type: Date, default: null }
+});
+
+// Persistent reminder state — survives bot restarts
+// key examples: 'verify_reminder_{userId}', 'missing_rep_{groupName}'
+const reminderStateSchema = new mongoose.Schema({
+    key: { type: String, required: true, unique: true },
+    lastSentAt: { type: Date, required: true }
+});
+
+const Alliance            = mongoose.models.Alliance            || mongoose.model('Alliance', allianceSchema);
+const AllianceListMessage = mongoose.models.AllianceListMessage || mongoose.model('AllianceListMessage', allianceListMessageSchema);
+const DisciplinePending   = mongoose.models.DisciplinePending   || mongoose.model('DisciplinePending', disciplinePendingSchema);
+const StrikePending       = mongoose.models.StrikePending       || mongoose.model('StrikePending', strikePendingSchema);
+const QotdSchedule        = mongoose.models.QotdSchedule        || mongoose.model('QotdSchedule', qotdScheduleSchema);
+const AwarenessSchedule   = mongoose.models.AwarenessSchedule   || mongoose.model('AwarenessSchedule', awarenessScheduleSchema);
+const BlacklistedUser     = mongoose.models.BlacklistedUser     || mongoose.model('BlacklistedUser', blacklistedUserSchema);
+const CheckinSession      = mongoose.models.CheckinSession      || mongoose.model('CheckinSession', checkinSessionSchema);
+const TopostSession       = mongoose.models.TopostSession       || mongoose.model('TopostSession', topostSessionSchema);
+const TrainingInvite      = mongoose.models.TrainingInvite      || mongoose.model('TrainingInvite', trainingInviteSchema);
+const ReminderState       = mongoose.models.ReminderState       || mongoose.model('ReminderState', reminderStateSchema);
+
+module.exports = {
+    connectDB,
+    Alliance,
+    AllianceListMessage,
+    DisciplinePending,
+    StrikePending,
+    QotdSchedule,
+    AwarenessSchedule,
+    BlacklistedUser,
+    CheckinSession,
+    TopostSession,
+    TrainingInvite,
+    ReminderState
+};
