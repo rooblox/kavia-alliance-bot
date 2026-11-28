@@ -1,11 +1,45 @@
 const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const { loadAlliances } = require('../utils/allianceStorage');
+const { TopostSession } = require('../db');
 
 const CHECKIN_LOG_CHANNEL_ID = '1482430133561196625';
 const ALLIED_REPS_ROLE_ID = '1417866883750957188';
 const STAFF_ROLE_ID = '1485100238715883720';
 
 const activeToposts = new Map();
+
+// ── Persist a single session entry to MongoDB ──
+async function saveSession(key, data) {
+    try {
+        await TopostSession.findOneAndUpdate(
+            { key },
+            {
+                key,
+                groupName: data.groupName,
+                channelId: data.channelId,
+                userId: data.userId,
+                responded: data.responded,
+                confirmed: data.confirmed,
+                noResponse: data.noResponse,
+                reminder24Sent: data.reminder24Sent,
+                startedAt: data.startedAt,
+                trackingMessageId: data.trackingMessageId || null
+            },
+            { upsert: true, new: true }
+        );
+    } catch (err) {
+        console.error('Failed to save topost session to MongoDB:', err);
+    }
+}
+
+// ── Remove a session from MongoDB ──
+async function deleteSession(key) {
+    try {
+        await TopostSession.deleteOne({ key });
+    } catch (err) {
+        console.error('Failed to delete topost session from MongoDB:', err);
+    }
+}
 
 module.exports = {
     data: new SlashCommandBuilder()
@@ -102,14 +136,13 @@ module.exports = {
             ].filter(line => line !== undefined).join('\n');
 
             const buildTrackingEmbed = (alliances, toposts) => {
-                const sections = ['Restaurants', 'Cafes', 'Others'];
                 const lines = [];
 
-                sections.forEach(section => {
-                    const list = alliances.filter(a => a.section === section);
-                    if (!list.length) return;
+                for (let t = 1; t <= 5; t++) {
+                    const list = alliances.filter(a => a.team === t);
+                    if (!list.length) continue;
 
-                    lines.push(`\n**— ${section} —**`);
+                    lines.push(`\n**— Team ${t} —**`);
                     list.forEach(a => {
                         if (!a.welcomeChannelId) {
                             lines.push(`⚠️ **${a.groupName}** — No channel set`);
@@ -128,7 +161,17 @@ module.exports = {
                             lines.push(`⏳ **${a.groupName}** — Awaiting post`);
                         }
                     });
-                });
+                }
+
+                // Alliances with no team
+                const noTeam = alliances.filter(a => !a.team);
+                if (noTeam.length) {
+                    lines.push(`\n**— No Team —**`);
+                    noTeam.forEach(a => {
+                        const t = toposts.get(`${userId}_${a.welcomeChannelId}`);
+                        lines.push(t?.confirmed ? `✅ **${a.groupName}** — Confirmed` : `⏳ **${a.groupName}** — Awaiting post`);
+                    });
+                }
 
                 return new EmbedBuilder()
                     .setTitle('📢 To Post Tracker')
@@ -186,7 +229,7 @@ module.exports = {
                     }
 
                     const key = `${userId}_${alliance.welcomeChannelId}`;
-                    activeToposts.set(key, {
+                    const sessionData = {
                         groupName: alliance.groupName,
                         channelId: alliance.welcomeChannelId,
                         responded: false,
@@ -197,7 +240,11 @@ module.exports = {
                         trackingMessageId: trackingMessage?.id,
                         userId,
                         alliances
-                    });
+                    };
+                    activeToposts.set(key, sessionData);
+
+                    // Persist to MongoDB (without the alliances array)
+                    await saveSession(key, sessionData);
 
                     sent++;
 
@@ -280,31 +327,29 @@ module.exports = {
                 if (logChannel) {
                     const trackingMessage = await logChannel.messages.fetch(topost.trackingMessageId).catch(() => null);
                     if (trackingMessage) {
-                        const sections = ['Restaurants', 'Cafes', 'Others'];
                         const lines = [];
-
-                        sections.forEach(section => {
-                            const list = topost.alliances.filter(a => a.section === section);
-                            if (!list.length) return;
-                            lines.push(`\n**— ${section} —**`);
+                        for (let t = 1; t <= 5; t++) {
+                            const list = topost.alliances.filter(a => a.team === t);
+                            if (!list.length) continue;
+                            lines.push(`\n**— Team ${t} —**`);
                             list.forEach(a => {
                                 if (!a.welcomeChannelId) {
                                     lines.push(`⚠️ **${a.groupName}** — No channel set`);
                                     return;
                                 }
                                 const key = `${topost.userId}_${a.welcomeChannelId}`;
-                                const t = activeToposts.get(key);
-                                if (!t || t.confirmed) {
+                                const t2 = activeToposts.get(key);
+                                if (!t2 || t2.confirmed) {
                                     lines.push(`✅ **${a.groupName}** — Confirmed`);
-                                } else if (t.responded) {
+                                } else if (t2.responded) {
                                     lines.push(`🔵 **${a.groupName}** — Awaiting staff review`);
-                                } else if (t.noResponse) {
+                                } else if (t2.noResponse) {
                                     lines.push(`❌ **${a.groupName}** — No response (48hrs)`);
                                 } else {
                                     lines.push(`⏳ **${a.groupName}** — Awaiting post`);
                                 }
                             });
-                        });
+                        }
 
                         await trackingMessage.edit({
                             embeds: [new EmbedBuilder()
@@ -319,6 +364,7 @@ module.exports = {
             }
 
             activeToposts.delete(matchedKey);
+            await deleteSession(matchedKey);
         }
 
         if (customId.startsWith('topost_cancel_')) {
@@ -393,6 +439,13 @@ module.exports = {
         if (!member) return;
         if (!member.roles.cache.has(ALLIED_REPS_ROLE_ID)) return;
 
+        // ── Only count as proof if message contains an attachment, embed, URL, or forward ──
+        const hasAttachment = message.attachments.size > 0;
+        const hasEmbed = message.embeds.length > 0;
+        const hasLink = /https?:\/\/\S+/.test(message.content);
+        const hasForward = !!(message.messageSnapshots?.size > 0 || (message.flags?.bitfield & 16384));
+        if (!hasAttachment && !hasEmbed && !hasLink && !hasForward) return;
+
         let matchedKey = null;
         for (const [key, topost] of activeToposts.entries()) {
             if (topost.channelId === message.channel.id && !topost.responded && !topost.confirmed) {
@@ -406,6 +459,9 @@ module.exports = {
         const topost = activeToposts.get(matchedKey);
         topost.responded = true;
 
+        // Persist the updated responded state
+        await saveSession(matchedKey, topost);
+
         await message.react('👀').catch(() => {});
 
         const row = new ActionRowBuilder().addComponents(
@@ -415,21 +471,26 @@ module.exports = {
                 .setStyle(ButtonStyle.Success)
         );
 
+        // Build proof summary
+        const proofParts = [];
+        if (hasAttachment) proofParts.push(`📎 ${message.attachments.size} attachment(s)`);
+        if (hasForward) proofParts.push(`📨 Forwarded message`);
+        if (hasEmbed && !hasForward) proofParts.push(`🔗 Embedded link/forward`);
+        if (hasLink && !hasEmbed && !hasForward) proofParts.push(`🔗 Link: ${message.content.match(/https?:\/\/\S+/)?.[0]}`);
+
         await message.channel.send({
-            content: `<@&${STAFF_ROLE_ID}>`,
             embeds: [new EmbedBuilder()
-                .setTitle('📢 To Post — Response Received')
+                .setTitle('📢 To Post — Proof Received')
                 .setColor('Blue')
                 .addFields(
                     { name: 'Alliance', value: topost.groupName, inline: true },
-                    { name: 'Responded By', value: `${message.author.tag}`, inline: true },
-                    { name: 'Message', value: message.content.slice(0, 1024) || 'No text content', inline: false },
+                    { name: 'Submitted By', value: `${message.author.tag}`, inline: true },
+                    { name: 'Proof', value: proofParts.join('\n') || 'See above', inline: false },
                     { name: 'Date', value: new Date().toLocaleString(), inline: false }
                 )
                 .setFooter({ text: 'Only PR Leadership can confirm this response.' })
                 .setTimestamp()],
-            components: [row],
-            allowedMentions: { roles: [STAFF_ROLE_ID] }
+            components: [row]
         });
 
         const logChannel = await client.channels.fetch(CHECKIN_LOG_CHANNEL_ID).catch(() => null);
@@ -440,9 +501,9 @@ module.exports = {
                     .setColor('Blue')
                     .addFields(
                         { name: 'Alliance', value: topost.groupName, inline: true },
-                        { name: 'Responded By', value: `${message.author.tag}`, inline: true },
+                        { name: 'Submitted By', value: `${message.author.tag}`, inline: true },
                         { name: 'Channel', value: `<#${message.channel.id}>`, inline: true },
-                        { name: 'Message', value: message.content.slice(0, 1024) || 'No text content', inline: false },
+                        { name: 'Proof', value: proofParts.join('\n') || 'See channel', inline: false },
                         { name: 'Date', value: new Date().toLocaleString(), inline: false }
                     )
                     .setTimestamp()]
