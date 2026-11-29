@@ -599,33 +599,38 @@ client.once('ready', async () => {
             // ── Catch-up scan: detect replies sent while bot was offline ──
             // Only run for sessions not already responded/confirmed
             for (const [channelId, session] of checkinCmd.activeCheckins.entries()) {
-                if (session.responded || session.confirmed) continue;
+                if (session.responded || session.confirmed) {
+                    console.log(`[checkin catch-up] ${session.groupName} (${channelId}): skipped — already ${session.confirmed ? 'confirmed' : 'responded/pending'}`);
+                    continue;
+                }
                 try {
                     const channel = await client.channels.fetch(channelId).catch(() => null);
-                    if (!channel) continue;
+                    if (!channel) {
+                        console.log(`[checkin catch-up] ${session.groupName} (${channelId}): channel not found`);
+                        continue;
+                    }
                     const guild = channel.guild;
-                    // Fetch last 30 messages in the channel
-                    const messages = await channel.messages.fetch({ limit: 30 }).catch(() => null);
+                    // Only fetch messages sent after the check-in started
+                    const messages = await channel.messages.fetch({ limit: 100, after: session.messageId || undefined }).catch(() => null);
                     if (!messages) continue;
-                    // Find the first non-bot message sent after the checkin started
-                    // Fetch each author from the API to get accurate roles (cache may be empty at startup)
+                    // Oldest first, so the first rep reply wins
+                    const sorted = [...messages.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
                     let repMessage = null;
-                    console.log(`[checkin catch-up] Scanning ${session.groupName} | startedAt: ${session.startedAt} | msgs: ${messages.size}`);
-                    for (const m of messages.values()) {
+                    const nonReps = [];
+                    for (const m of sorted) {
                         if (m.author.bot) continue;
-                        console.log(`[checkin catch-up]   msg from ${m.author.tag} at ${m.createdTimestamp} | after start: ${m.createdTimestamp > session.startedAt}`);
                         if (m.createdTimestamp <= session.startedAt) continue;
                         const member = guild.members.cache.get(m.author.id)
                             || await guild.members.fetch(m.author.id).catch(() => null);
-                        const hasRole = member?.roles.cache.has(ALLIED_REPS_ROLE_ID);
-                        console.log(`[checkin catch-up]   hasAllyRole: ${hasRole}`);
-                        if (hasRole) {
+                        if (checkinCmd.isAllianceRep(member, channelId, session.alliances)) {
                             repMessage = m;
                             break;
                         }
+                        nonReps.push(m.author.tag);
                     }
                     if (!repMessage) {
-                        console.log(`[checkin catch-up] No rep message found for ${session.groupName}`);
+                        console.log(`[checkin catch-up] ${session.groupName} (${channelId}): no rep reply` +
+                            (nonReps.length ? ` — ignored non-rep messages from: ${[...new Set(nonReps)].join(', ')}` : ''));
                         continue;
                     }
 
