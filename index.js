@@ -607,12 +607,19 @@ client.once('ready', async () => {
                     // Fetch last 30 messages in the channel
                     const messages = await channel.messages.fetch({ limit: 30 }).catch(() => null);
                     if (!messages) continue;
-                    // Find the first message after the checkin was sent, from an allied rep (not a bot)
-                    const repMessage = messages.find(m =>
-                        !m.author.bot &&
-                        m.createdTimestamp > session.startedAt &&
-                        guild.members.cache.get(m.author.id)?.roles.cache.has(ALLIED_REPS_ROLE_ID)
-                    );
+                    // Find the first non-bot message sent after the checkin started
+                    // Fetch each author from the API to get accurate roles (cache may be empty at startup)
+                    let repMessage = null;
+                    for (const m of messages.values()) {
+                        if (m.author.bot) continue;
+                        if (m.createdTimestamp <= session.startedAt) continue;
+                        const member = guild.members.cache.get(m.author.id)
+                            || await guild.members.fetch(m.author.id).catch(() => null);
+                        if (member?.roles.cache.has(ALLIED_REPS_ROLE_ID)) {
+                            repMessage = m;
+                            break;
+                        }
+                    }
                     if (!repMessage) continue;
 
                     // Mark as responded in memory and DB
