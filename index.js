@@ -1,7 +1,7 @@
 require('dotenv').config();
 const fs = require('fs');
-const { Client, Collection, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder } = require('discord.js');
-const { connectDB, DisciplinePending, StrikePending, QotdSchedule, AwarenessSchedule } = require('./db');
+const { Client, Collection, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, PermissionFlagsBits } = require('discord.js');
+const { connectDB, DisciplinePending, StrikePending, QotdSchedule, AwarenessSchedule, CheckinSession, TopostSession, TrainingInvite, ReminderState, RobloxGroupBlacklist } = require('./db');
 
 const ALLOWED_ROLE_ID = '1485100238715883720';
 const CLIENT_ID = process.env.CLIENT_ID;
@@ -13,6 +13,7 @@ const VERIFICATION_CHANNEL_ID = '1417865773271224350';
 const VERIFICATION_LOG_CHANNEL_ID = '1500612010189127891';
 const ALLIED_REPS_ROLE_ID = '1417866883750957188';
 const ALLIANCE_GUILD_ID = '1385081586285940796';
+const UNVERIFIED_ROLE_ID = '1571285634264604802';
 const KAVIA_DISCORD = 'https://discord.gg/rMtv4smu36';
 const KAVIA_ROBLOX = 'https://www.roblox.com/communities/13827902/Kavi-Cafe#!/about';
 const QOTD_GUILD_ID = '1370892833182974035';
@@ -23,8 +24,13 @@ const ALLOWED_GUILD_IDS = [
     '1370892833182974035'
 ];
 
-let verificationFormatMessageId = null;
-const pendingVerifications = new Map();
+let verificationWelcomeMessageId = null;
+let bannerMessageId = null;
+let activeVerificationChannelId = null; // set at runtime by ensureVerificationWelcome
+const pendingVerifications = new Map();   // messageId → session (old text-based, kept for staff modal logic)
+const verifyProofPending = new Map();     // userId → { sessionKey, allianceName, robloxUsername, robloxUserId, userTag, messageIds[] }
+const verificationTimeouts = new Map();   // userId → { startedAt, timeoutHandle, botMessageIds[] }
+const recheckSessions = new Map();        // sessionKey → { robloxUsername, allianceName } — used by verify_recheck_ handler
 
 const client = new Client({
     intents: [
@@ -58,50 +64,377 @@ async function deployToGuild(guildId) {
     }
 }
 
-async function ensureVerificationFormat(client) {
-    try {
-        const channel = await client.channels.fetch(VERIFICATION_CHANNEL_ID).catch(() => null);
-        if (!channel) return;
+function getBannerDateString() {
+    const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const months = ['January', 'February', 'March', 'April', 'May', 'June',
+                    'July', 'August', 'September', 'October', 'November', 'December'];
+    const day = days[now.getDay()];
+    const month = months[now.getMonth()];
+    const date = now.getDate();
+    const year = String(now.getFullYear()).slice(-2);
+    // ordinal suffix
+    const s = date % 10, t = date % 100;
+    const suffix = (t >= 11 && t <= 13) ? 'th' : (s === 1 ? 'st' : s === 2 ? 'nd' : s === 3 ? 'rd' : 'th');
+    return `${day}, ${month} ${date}${suffix}, '${year}`;
+}
 
-        if (verificationFormatMessageId) {
-            const existing = await channel.messages.fetch(verificationFormatMessageId).catch(() => null);
-            if (existing) return;
+function buildBannerEmbed() {
+    return new EmbedBuilder()
+        .setDescription(
+            `📅 **${getBannerDateString()}**\n\n` +
+            `To gain access to this hub, you must verify yourself as an **Allied Representative**.\n` +
+            `Click **✨ Verify Me** below to begin the verification process.`
+        )
+        .setImage('attachment://banner_source.png')
+        .setColor(0x9B59B6)
+        .setFooter({ text: 'Kavià Café — Public Relations Department' });
+}
+
+async function ensureBannerMessage(client) {
+    try {
+        console.log(`🔍 ensureBannerMessage: using channel ${activeVerificationChannelId}`);
+        const channel = await client.channels.fetch(activeVerificationChannelId).catch(() => null);
+        if (!channel) {
+            console.error(`❌ Banner: could not fetch channel ${activeVerificationChannelId}`);
+            return;
         }
 
+        // Always delete any old imageless banner and repost clean
         const messages = await channel.messages.fetch({ limit: 20 }).catch(() => null);
         if (messages) {
-            const botMsg = messages.find(m => m.author.id === client.user.id && m.embeds.length > 0 && m.embeds[0]?.title?.includes('Verification Format'));
-            if (botMsg) {
-                verificationFormatMessageId = botMsg.id;
+            const oldBanner = messages.find(m =>
+                m.author.id === client.user.id &&
+                m.embeds.length > 0 &&
+                m.components?.length === 0
+            );
+            if (oldBanner) {
+                if (oldBanner.embeds[0]?.image != null) {
+                    // Good — has image, reuse it
+                    bannerMessageId = oldBanner.id;
+                    console.log('✅ Found existing banner with image, reusing');
+                    return;
+                } else {
+                    // No image — delete and repost
+                    console.log('⚠️ Found banner without image, deleting and reposting...');
+                    await oldBanner.delete().catch(() => {});
+                }
+            }
+        }
+
+        const bannerPath = require('path').join(__dirname, 'banner_source.png');
+        const fs = require('fs');
+        if (!fs.existsSync(bannerPath)) {
+            console.error(`❌ Banner: banner_source.png not found at ${bannerPath}`);
+            return;
+        }
+        console.log(`📁 Banner: using file at ${bannerPath}`);
+        const { AttachmentBuilder } = require('discord.js');
+        const attachment = new AttachmentBuilder(bannerPath, { name: 'banner_source.png' });
+        const msg = await channel.send({ embeds: [buildBannerEmbed()], files: [attachment] });
+        await msg.pin().catch(() => {});
+        bannerMessageId = msg.id;
+        console.log(`✅ Banner message posted: ${msg.id}`);
+    } catch (err) {
+        console.error('Failed to post banner message:', err);
+    }
+}
+
+function startBannerDailyRefresh(client) {
+    const scheduleNextMidnight = () => {
+        const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+        const midnight = new Date(now);
+        midnight.setDate(midnight.getDate() + 1);
+        midnight.setHours(0, 0, 5, 0); // 12:00:05 AM ET
+        const msUntil = midnight - now;
+        setTimeout(async () => {
+            try {
+                const channel = await client.channels.fetch(activeVerificationChannelId).catch(() => null);
+                if (channel && bannerMessageId) {
+                    const msg = await channel.messages.fetch(bannerMessageId).catch(() => null);
+                    if (msg) {
+                        const mergedEmbed = new EmbedBuilder()
+                            .setTitle('💜 Welcome to Kavià | Alliance Hub')
+                            .setDescription(
+                                `📅 **${getBannerDateString()}**\n\n` +
+                                `Before you gain access to the hub, you'll need to **verify yourself** as an Allied Representative.\n\n` +
+                                `**What to expect:**\n` +
+                                `> 🤝 Select your alliance from a dropdown\n` +
+                                `> 🎮 Confirm your Roblox username\n` +
+                                `> 📸 Upload proof of your invite\n\n` +
+                                `The whole process takes just a couple of minutes. Once submitted, our PR team will review and approve you. 💜`
+                            )
+                            .setImage('attachment://banner_source.png')
+                            .setColor(0x9B59B6)
+                            .setFooter({ text: 'Kavià Café — Public Relations Department' });
+                        const bannerPath = require('path').join(__dirname, 'banner_source.png');
+                        const { AttachmentBuilder } = require('discord.js');
+                        const attachment = new AttachmentBuilder(bannerPath, { name: 'banner_source.png' });
+                        const verifyButton = new ActionRowBuilder().addComponents(
+                            new ButtonBuilder()
+                                .setCustomId('verify_start')
+                                .setLabel('✨ Verify Me')
+                                .setStyle(ButtonStyle.Primary)
+                        );
+                        await msg.edit({ embeds: [mergedEmbed], files: [attachment], components: [verifyButton] });
+                        console.log('✅ Banner date refreshed');
+                    }
+                }
+            } catch (err) {
+                console.error('Failed to refresh banner:', err);
+            }
+            scheduleNextMidnight(); // reschedule for the next day
+        }, msUntil);
+        console.log(`🕛 Banner refresh scheduled in ${Math.round(msUntil / 60000)} minutes`);
+    };
+    scheduleNextMidnight();
+}
+
+async function ensureVerificationWelcome(client) {
+    try {
+        const guild = await client.guilds.fetch(ALLIANCE_GUILD_ID).catch(() => null);
+        if (!guild) return;
+
+        // Try to find an existing bot-managed verification channel
+        await guild.channels.fetch();
+        let channel = guild.channels.cache.find(c =>
+            c.name === 'verify-here' && c.isTextBased()
+        );
+
+        // If not found, create a fresh one
+        if (!channel) {
+            const { ChannelType, PermissionFlagsBits } = require('discord.js');
+            channel = await guild.channels.create({
+                name: 'verify-here',
+                type: ChannelType.GuildText,
+                topic: 'Verify yourself as an Allied Representative to gain access to the hub.',
+                permissionOverwrites: [
+                    {
+                        // everyone cannot see the channel
+                        id: guild.roles.everyone,
+                        deny: [PermissionFlagsBits.ViewChannel],
+                    },
+                    {
+                        // unverified role can see and send
+                        id: UNVERIFIED_ROLE_ID,
+                        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+                    },
+                    {
+                        // bot can do everything it needs
+                        id: client.user.id,
+                        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ReadMessageHistory],
+                    }
+                ]
+            });
+            console.log(`✅ Created new verification channel: ${channel.id}`);
+        }
+
+        activeVerificationChannelId = channel.id;
+
+        // Delete any old split messages (banner without button, or verify without image)
+        const messages = await channel.messages.fetch({ limit: 20 }).catch(() => null);
+        if (messages) {
+            for (const [, m] of messages) {
+                if (m.author.id === client.user.id && !m.pinned) {
+                    await m.delete().catch(() => {});
+                }
+            }
+            // Check if the pinned one is already the merged version
+            const pinned = messages.find(m =>
+                m.author.id === client.user.id &&
+                m.embeds.length > 0 &&
+                m.embeds[0]?.image != null &&
+                m.components?.length > 0
+            );
+            if (pinned) {
+                verificationWelcomeMessageId = pinned.id;
+                bannerMessageId = pinned.id;
+                console.log('✅ Found existing merged verify+banner message');
                 return;
             }
         }
 
-        const formatEmbed = new EmbedBuilder()
-            .setTitle('✅ Alliance Rep Verification Format')
+        // Build merged embed: banner image + verify info + button
+        const mergedEmbed = new EmbedBuilder()
+            .setTitle('💜 Welcome to Kavià | Alliance Hub')
             .setDescription(
-                `Welcome to **Kavià | Alliance Hub**! 💜\n\n` +
-                `To gain access as an **Allied Representative**, please post your verification using the format below.\n\n` +
-                `**Copy and fill in the following:**\n\n` +
-                `**Discord Username:**\n` +
-                `**Roblox Username:**\n` +
-                `**Group Representing:**\n` +
-                `**Proof of Invite:** *(attach a screenshot or image link)*\n\n` +
-                `Once submitted, a staff member will review your verification and you will be notified via DM. 💜\n\n` +
-                `*Please do not DM staff to ask about your verification status — it will be reviewed as soon as possible.*`
+                `📅 **${getBannerDateString()}**\n\n` +
+                `Before you gain access to the hub, you'll need to **verify yourself** as an Allied Representative.\n\n` +
+                `**What to expect:**\n` +
+                `> 🤝 Select your alliance from a dropdown\n` +
+                `> 🎮 Confirm your Roblox username\n` +
+                `> 📸 Upload proof of your invite\n\n` +
+                `The whole process takes just a couple of minutes. Once submitted, our PR team will review and approve you. 💜`
             )
+            .setImage('attachment://banner_source.png')
             .setColor(0x9B59B6)
-            .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
-            .setTimestamp();
+            .setFooter({ text: 'Kavià Café — Public Relations Department' });
 
-        const msg = await channel.send({ embeds: [formatEmbed] });
-        await msg.pin().catch(err => console.error('Failed to pin verification format message:', err));
-        verificationFormatMessageId = msg.id;
-        console.log('✅ Verification format message posted and pinned');
+        const verifyButton = new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId('verify_start')
+                .setLabel('✨ Verify Me')
+                .setStyle(ButtonStyle.Primary)
+        );
+
+        const bannerPath = require('path').join(__dirname, 'banner_source.png');
+        const { AttachmentBuilder } = require('discord.js');
+        const attachment = new AttachmentBuilder(bannerPath, { name: 'banner_source.png' });
+
+        const msg = await channel.send({ embeds: [mergedEmbed], files: [attachment], components: [verifyButton] });
+        await msg.pin().catch(() => {});
+        verificationWelcomeMessageId = msg.id;
+        bannerMessageId = msg.id;
+        console.log(`✅ Merged verify+banner message posted in ${channel.id}`);
     } catch (err) {
-        console.error('Failed to post verification format:', err);
+        console.error('Failed to set up verification channel:', err);
     }
 }
+
+// 24-hour reminder loop — ping unverified members once per day, delete the ping after 30s
+// Reminder timestamps are stored in MongoDB so restarts never re-send early
+async function startVerificationReminderLoop(client) {
+    const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
+    const run = async () => {
+        try {
+            const guild = await client.guilds.fetch(ALLIANCE_GUILD_ID).catch(() => null);
+            if (!guild) return;
+
+            await guild.members.fetch();
+            const unverifiedMembers = guild.members.cache.filter(m =>
+                m.roles.cache.has(UNVERIFIED_ROLE_ID) && !m.user.bot
+            );
+
+            if (unverifiedMembers.size === 0) return;
+
+            const channel = await client.channels.fetch(activeVerificationChannelId).catch(() => null);
+            if (!channel) return;
+
+            const now = Date.now();
+
+            for (const [, member] of unverifiedMembers) {
+                try {
+                    const dbKey = `verify_reminder_${member.id}`;
+                    const record = await ReminderState.findOne({ key: dbKey });
+                    if (record && now - record.lastSentAt.getTime() < TWENTY_FOUR_HOURS) continue;
+
+                    const ping = await channel.send({
+                        content: `👋 Hey <@${member.id}>! Just a friendly reminder — you still haven't completed verification. Click the **✨ Verify Me** button above to get started! 💜`
+                    });
+                    // Delete the ping after 30 seconds to keep the channel clean
+                    setTimeout(() => ping.delete().catch(() => {}), 30_000);
+
+                    // Persist timestamp so a restart won't re-ping within the 24h window
+                    await ReminderState.findOneAndUpdate(
+                        { key: dbKey },
+                        { lastSentAt: new Date(now) },
+                        { upsert: true }
+                    ).catch(() => {});
+                } catch (err) {
+                    console.error(`Failed to ping unverified member ${member.id}:`, err);
+                }
+                await new Promise(r => setTimeout(r, 1000));
+            }
+        } catch (err) {
+            console.error('Verification reminder loop error:', err);
+        }
+    };
+
+    // Run once shortly after startup (1 min), then every 24 hours
+    setTimeout(run, 60_000);
+    setInterval(run, TWENTY_FOUR_HOURS);
+}
+
+// Helper: bulk-delete all non-pinned messages in verification channel from a specific user AND any tracked bot messages
+async function cleanVerificationChannelForUser(client, userId) {
+    try {
+        const channel = await client.channels.fetch(activeVerificationChannelId).catch(() => null);
+        if (!channel) return;
+
+        const messages = await channel.messages.fetch({ limit: 100 }).catch(() => null);
+        if (!messages) return;
+
+        // Delete user's own messages + any bot messages tracked for this user
+        const session = verificationTimeouts.get(userId);
+        const trackedBotIds = new Set(session?.botMessageIds || []);
+
+        const toDelete = messages.filter(m =>
+            !m.pinned && (m.author.id === userId || trackedBotIds.has(m.id))
+        );
+        for (const [, msg] of toDelete) {
+            await msg.delete().catch(() => {});
+            await new Promise(r => setTimeout(r, 300));
+        }
+    } catch (err) {
+        console.error(`Failed to clean verify channel for ${userId}:`, err);
+    }
+}
+
+// Start a 1-hour verification timeout for a user. If they don't finish, DM them and clean up.
+function startVerificationTimeout(client, userId) {
+    // Clear any existing timeout for this user
+    const existing = verificationTimeouts.get(userId);
+    if (existing?.timeoutHandle) clearTimeout(existing.timeoutHandle);
+
+    const ONE_HOUR = 60 * 60 * 1000;
+
+    const handle = setTimeout(async () => {
+        // Check if they're still unverified (still have the unverified role)
+        try {
+            const guild = await client.guilds.fetch(ALLIANCE_GUILD_ID).catch(() => null);
+            if (!guild) return;
+            const member = await guild.members.fetch(userId).catch(() => null);
+            // If they verified already, just clean up and return
+            if (!member || !member.roles.cache.has(UNVERIFIED_ROLE_ID)) {
+                verificationTimeouts.delete(userId);
+                verifyProofPending.delete(userId);
+                return;
+            }
+
+            // DM them
+            try {
+                await member.send({
+                    embeds: [new EmbedBuilder()
+                        .setTitle('⏰ Verification Session Expired')
+                        .setDescription(
+                            `Hey <@${userId}>! Your verification session in **Kavià Alliance Hub** has expired after 1 hour of inactivity.\n\n` +
+                            `No worries — you can start fresh at any time by clicking the **✨ Verify Me** button in the verification channel. 💜`
+                        )
+                        .setColor(0x9B59B6)
+                        .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
+                        .setTimestamp()]
+                });
+            } catch (dmErr) {
+                console.error(`Could not DM ${userId} about expired verification:`, dmErr);
+            }
+
+            // Clean up all their messages + tracked bot messages from the verify channel
+            await cleanVerificationChannelForUser(client, userId);
+
+            // Remove from pending maps
+            verifyProofPending.delete(userId);
+            verificationTimeouts.delete(userId);
+
+        } catch (err) {
+            console.error(`Verification timeout handler error for ${userId}:`, err);
+        }
+    }, ONE_HOUR);
+
+    verificationTimeouts.set(userId, {
+        startedAt: Date.now(),
+        timeoutHandle: handle,
+        botMessageIds: existing?.botMessageIds || []
+    });
+}
+
+// Track a bot message in the verify channel so it gets cleaned on timeout/completion
+function trackVerifyBotMessage(userId, messageId) {
+    const session = verificationTimeouts.get(userId);
+    if (session) {
+        session.botMessageIds.push(messageId);
+    }
+}
+
 
 async function handleVerificationPass(interaction, client, userId, messageId, allianceName, robloxUsername, robloxUserId, allianceNameClaim = null, invitedBy = null) {
     const verifyLogChannel = await client.channels.fetch(VERIFICATION_LOG_CHANNEL_ID).catch(() => null);
@@ -231,11 +564,82 @@ client.once('ready', async () => {
         console.error('❌ Failed to reload pending strikes:', err);
     }
 
+    try {
+        const checkinSessions = await CheckinSession.find({});
+        console.log(`[checkin reload] Found ${checkinSessions.length} session(s) in DB`);
+        const checkinCmd = client.commands.get('checkin');
+        console.log(`[checkin reload] checkinCmd loaded: ${!!checkinCmd}, activeCheckins: ${!!checkinCmd?.activeCheckins}`);
+        if (checkinCmd && checkinCmd.activeCheckins) {
+            const { loadAlliances } = require('./utils/allianceStorage');
+            const alliances = await loadAlliances().catch((e) => { console.error('[checkin reload] loadAlliances error:', e); return []; });
+            let loaded = 0;
+            for (const doc of checkinSessions) {
+                // Skip sessions older than 48 hours — they've already expired
+                const age = Date.now() - doc.startedAt;
+                if (age >= 48 * 60 * 60 * 1000) {
+                    await CheckinSession.deleteOne({ channelId: doc.channelId }).catch(() => {});
+                    continue;
+                }
+                checkinCmd.activeCheckins.set(doc.channelId, {
+                    groupName: doc.groupName,
+                    channelId: doc.channelId,
+                    responded: doc.responded,
+                    confirmed: doc.confirmed,
+                    noResponse: doc.noResponse,
+                    reminder24Sent: doc.reminder24Sent,
+                    messageId: doc.messageId,
+                    startedAt: doc.startedAt,
+                    trackingMessageId: doc.trackingMessageId,
+                    alliances
+                });
+                loaded++;
+            }
+            console.log(`✅ Reloaded ${loaded} active checkin session(s) from MongoDB`);
+        }
+    } catch (err) {
+        console.error('❌ Failed to reload checkin sessions:', err);
+    }
+
+    try {
+        const topostSessions = await TopostSession.find({});
+        const topostCmd = client.commands.get('topost');
+        if (topostCmd?.activeToposts) {
+            const { loadAlliances } = require('./utils/allianceStorage');
+            const alliances = await loadAlliances().catch(() => []);
+            for (const doc of topostSessions) {
+                // Skip sessions older than 48 hours — they've already expired
+                const age = Date.now() - doc.startedAt;
+                if (age >= 48 * 60 * 60 * 1000) {
+                    await TopostSession.deleteOne({ key: doc.key }).catch(() => {});
+                    continue;
+                }
+                topostCmd.activeToposts.set(doc.key, {
+                    groupName: doc.groupName,
+                    channelId: doc.channelId,
+                    userId: doc.userId,
+                    responded: doc.responded,
+                    confirmed: doc.confirmed,
+                    noResponse: doc.noResponse,
+                    reminder24Sent: doc.reminder24Sent,
+                    startedAt: doc.startedAt,
+                    trackingMessageId: doc.trackingMessageId || null,
+                    alliances // re-fetched fresh so tracking embed still works
+                });
+            }
+            console.log(`✅ Reloaded ${topostCmd.activeToposts.size} active topost session(s) from MongoDB`);
+        }
+    } catch (err) {
+        console.error('❌ Failed to reload topost sessions:', err);
+    }
+
     for (const guild of client.guilds.cache.values()) {
         await deployToGuild(guild.id);
     }
 
-    await ensureVerificationFormat(client);
+    await ensureVerificationWelcome(client);  // creates channel, posts merged banner+verify message
+    startBannerDailyRefresh(client);
+    startVerificationReminderLoop(client);
+    startBlacklistWatchLoop(client);
 
     // ── Ensure team log channels exist ──
     try {
@@ -442,10 +846,11 @@ client.once('ready', async () => {
             }
 
             // ── Missing rep check every 48 hours ──
+            // Timestamps stored in MongoDB so restarts don't re-send early
             try {
                 const { loadAlliances } = require('./utils/allianceStorage');
-                client._missingRepNotices = client._missingRepNotices || new Map();
                 const now48 = Date.now();
+                const FORTY_EIGHT_HOURS = 48 * 60 * 60 * 1000;
                 const alliances = await loadAlliances();
 
                 for (const alliance of alliances) {
@@ -453,8 +858,9 @@ client.once('ready', async () => {
                     const theirRepIds = alliance.theirRepIds || [];
                     if (theirRepIds.length >= 2) continue;
 
-                    const lastSent = client._missingRepNotices.get(alliance.groupName) || 0;
-                    if (now48 - lastSent < 48 * 60 * 60 * 1000) continue;
+                    const dbKey = `missing_rep_${alliance.groupName}`;
+                    const record = await ReminderState.findOne({ key: dbKey });
+                    if (record && now48 - record.lastSentAt.getTime() < FORTY_EIGHT_HOURS) continue;
 
                     const allianceChannel = await client.channels.fetch(alliance.welcomeChannelId).catch(() => null);
                     if (!allianceChannel) continue;
@@ -469,7 +875,7 @@ client.once('ready', async () => {
                                 `All alliances are required to have **2 representatives** in the hub at all times.\n\n` +
                                 `**What to do:**\n` +
                                 `• Have your second representative join the **Kavià Alliance Hub**\n` +
-                                `• Have them verify in <#${VERIFICATION_CHANNEL_ID}>\n` +
+                                `• Have them verify in <#${activeVerificationChannelId}>\n` +
                                 `• A PR staff member will then assign them the correct roles\n\n` +
                                 `If you have any questions or need assistance, please reach out to **PR Leadership**. 💜\n\n` +
                                 `🔗 [Discord Server](${KAVIA_DISCORD}) • [Roblox Group](${KAVIA_ROBLOX})`
@@ -480,7 +886,12 @@ client.once('ready', async () => {
                         allowedMentions: { roles: [ALLIED_REPS_ROLE_ID] }
                     });
 
-                    client._missingRepNotices.set(alliance.groupName, now48);
+                    // Persist timestamp so a restart won't re-send within the 48h window
+                    await ReminderState.findOneAndUpdate(
+                        { key: dbKey },
+                        { lastSentAt: new Date(now48) },
+                        { upsert: true }
+                    ).catch(() => {});
                 }
             } catch (err) {
                 console.error('Failed to check missing reps:', err);
@@ -502,6 +913,7 @@ client.once('ready', async () => {
 
                         if (elapsed >= HOUR_24 && !c.reminder24Sent) {
                             c.reminder24Sent = true;
+                            await CheckinSession.findOneAndUpdate({ channelId }, { reminder24Sent: true }).catch(() => {});
                             try {
                                 const ch = await client.channels.fetch(channelId).catch(() => null);
                                 if (ch) {
@@ -527,6 +939,7 @@ client.once('ready', async () => {
 
                         if (elapsed >= HOUR_48) {
                             c.noResponse = true;
+                            await CheckinSession.deleteOne({ channelId }).catch(() => {});
                             try {
                                 const ch = await client.channels.fetch(channelId).catch(() => null);
                                 const logCh = await client.channels.fetch('1482430133561196625').catch(() => null);
@@ -577,6 +990,12 @@ client.once('ready', async () => {
 
                         if (elapsed >= HOUR_24 && !t.reminder24Sent) {
                             t.reminder24Sent = true;
+                            // Persist the updated reminder24Sent flag
+                            await TopostSession.findOneAndUpdate(
+                                { key },
+                                { reminder24Sent: true },
+                                { new: true }
+                            ).catch(() => {});
                             try {
                                 const ch = await client.channels.fetch(t.channelId).catch(() => null);
                                 if (ch) {
@@ -640,6 +1059,7 @@ client.once('ready', async () => {
                                 console.error('Failed to send topost 48hr deadline:', err);
                             }
                             topostCmd.activeToposts.delete(key);
+                            await TopostSession.deleteOne({ key }).catch(() => {});
                         }
                     }
                 }
@@ -667,7 +1087,6 @@ client.once('ready', async () => {
             5: '1536084576043147385'
         };
         const ROSTER_CHANNEL_ID = '1417981861178904677';
-        const ROSTER_FLAG_KEY = 'teamRosterPosted_v1';
 
         // Use a simple in-memory flag so it only posts once per process start
         if (!client._teamRosterPosted) {
@@ -735,7 +1154,7 @@ client.on('guildMemberAdd', async (member) => {
             `Hey there, <@${member.id}>! We're so glad to have you here. 💜\n\n` +
             `**Kavià Alliance Hub** is the home of our allied representatives and partnerships.\n\n` +
             `**Here's what to do next:**\n` +
-            `• ✅ Head over to <#${VERIFICATION_CHANNEL_ID}> and verify yourself\n` +
+            `• ✅ Head over to <#${activeVerificationChannelId || (member.guild.channels.cache.find(c => c.name === 'verify-here')?.id) || 'the verification channel'}> and verify yourself\n` +
             `• 👥 Make sure you're an **Allied Representative** — if you're unsure, reach out to a member of PR Leadership\n` +
             `• ⚠️ Please note that members who are not Allied Representatives may be removed\n\n` +
             `If you have any questions, don't hesitate to reach out. We're happy to help!\n\n` +
@@ -747,6 +1166,13 @@ client.on('guildMemberAdd', async (member) => {
         .setTimestamp();
 
     await channel.send({ content: `<@${member.id}>`, embeds: [embed] });
+
+    // Assign the unverified role so we can track who hasn't verified
+    try {
+        await member.roles.add(UNVERIFIED_ROLE_ID);
+    } catch (err) {
+        console.error(`Failed to assign unverified role to ${member.id}:`, err);
+    }
 });
 
 client.on('guildMemberRemove', (member) => {
@@ -819,6 +1245,24 @@ client.on('interactionCreate', async (interaction) => {
         return;
     }
 
+    if (interaction.customId.startsWith('pay_deduction_pick_')) {
+        const payCalc = client.commands.get('pay-calculate');
+        if (payCalc) await payCalc.handleSelectMenu(interaction, client);
+        return;
+    }
+
+    if (interaction.customId.startsWith('training_category_select_')) {
+        const starttraining = client.commands.get('starttraining');
+        if (starttraining) await starttraining.handleSelectMenu(interaction, client);
+        return;
+    }
+
+    if (interaction.customId.startsWith('bt_cat_select_')) {
+        const starttraining = client.commands.get('starttraining');
+        if (starttraining?.handleBotTrainingSelectMenu) await starttraining.handleBotTrainingSelectMenu(interaction, client);
+        return;
+    }
+
 if (interaction.customId.startsWith('discipline_kick_select_')) {
         const discipline = client.commands.get('alliance-discipline');
         if (discipline) await discipline.handleSelectMenu(interaction, client);
@@ -869,114 +1313,85 @@ if (interaction.customId.startsWith('sendsome_select_')) {
 
   if (interaction.customId.startsWith('verify_alliance_select_')) {
         try {
-            const messageId = interaction.customId.replace('verify_alliance_select_', '');
+            const sessionKey = interaction.customId.replace('verify_alliance_select_', '');
             const selectedAlliance = interaction.values[0];
-            const pending = pendingVerifications.get(messageId);
-
-            if (!pending) {
-                return interaction.update({ content: '❌ This verification session has expired. Please resubmit your verification.', components: [] });
-            }
-
-            pending.selectedAlliance = selectedAlliance;
             const isStaff = selectedAlliance === '__STAFF__';
+            const isNotFound = selectedAlliance === '__NOT_FOUND__';
 
-            // Staff path — skip Roblox checks, go straight to staff log as before
+            // Staff path — go straight to staff log, ask for proof too
             if (isStaff) {
-                await interaction.update({
-                    content: `✅ Got it! You've selected **Staff Member**. Your verification is now being reviewed by staff — you'll be notified via DM once a decision has been made. 💜`,
-                    components: []
-                });
-
-                const verifyLogChannel = await client.channels.fetch(VERIFICATION_LOG_CHANNEL_ID).catch(() => null);
-                if (!verifyLogChannel) return;
-
-                const row = new ActionRowBuilder().addComponents(
-                    new ButtonBuilder()
-                        .setCustomId(`verify_accept_${pending.userId}_${messageId}`)
-                        .setLabel('✅ Accept')
-                        .setStyle(ButtonStyle.Success),
-                    new ButtonBuilder()
-                        .setCustomId(`verify_deny_${pending.userId}_${messageId}`)
-                        .setLabel('❌ Deny')
-                        .setStyle(ButtonStyle.Danger)
-                );
-
-                const embed = new EmbedBuilder()
-                    .setTitle('📋 New Verification Submission')
-                    .setColor(0x9B59B6)
-                    .addFields(
-                        { name: 'User', value: `<@${pending.userId}> (${pending.userTag})`, inline: true },
-                        { name: 'Submitted At', value: new Date().toLocaleString(), inline: true },
-                        { name: 'Alliance Selected', value: '👤 Staff Member', inline: false },
-                        { name: 'Staff Role', value: `<@&1417981534421520515>`, inline: true },
-                        { name: 'Message Content', value: pending.content || '*No text*', inline: false }
+                // Show Roblox username modal for staff too (they may be in the group)
+                const { ModalBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
+                const modal = new ModalBuilder()
+                    .setCustomId(`verify_username_modal_${interaction.user.id}_${sessionKey}_${selectedAlliance}`)
+                    .setTitle('Staff Verification');
+                modal.addComponents(
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('roblox_username')
+                            .setLabel('Your Roblox Username')
+                            .setStyle(TextInputStyle.Short)
+                            .setPlaceholder('e.g. RobloxUser123')
+                            .setRequired(true)
+                            .setMaxLength(50)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('staff_role_note')
+                            .setLabel('What role/department are you?')
+                            .setStyle(TextInputStyle.Short)
+                            .setPlaceholder('e.g. PR Staff, Team Lead, etc.')
+                            .setRequired(false)
+                            .setMaxLength(100)
                     )
-                    .setFooter({ text: 'Kavià Café — Staff Verification • Remember to add any additional roles needed' })
-                    .setTimestamp();
-
-                if (pending.imageUrl) embed.setImage(pending.imageUrl);
-
-                await verifyLogChannel.send({
-                    content: `<@&${ALLOWED_ROLE_ID}>`,
-                    embeds: [embed],
-                    components: [row],
-                    allowedMentions: { roles: [ALLOWED_ROLE_ID] }
-                });
-
-                try { await interaction.message.delete().catch(() => {}); } catch {}
-
-               return;
-            }
-
-            // Not found path
-            if (selectedAlliance === '__NOT_FOUND__') {
-                const notFoundRow = new ActionRowBuilder().addComponents(
-                    new ButtonBuilder()
-                        .setCustomId(`verify_enter_username_${pending.userId}_${messageId}___NOT_FOUND__`)
-                        .setLabel('Enter Roblox Username')
-                        .setStyle(ButtonStyle.Primary)
                 );
-
-                await interaction.update({
-                    embeds: [new EmbedBuilder()
-                        .setTitle('❓ Alliance Not Listed')
-                        .setDescription(
-                            `No worries! Click the button below to enter your Roblox username and tell us your alliance name — a staff member will manually assign your roles. 💜\n\n` +
-                            `*Only you can see this message.*`
-                        )
-                        .setColor('Yellow')
-                        .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
-                        .setTimestamp()],
-                    components: [notFoundRow],
-                    content: ''
-                });
+                await interaction.showModal(modal);
                 return;
             }
 
-            // Alliance path — show Roblox username button
-            const enterUsernameRow = new ActionRowBuilder().addComponents(
-                new ButtonBuilder()
-                    .setCustomId(`verify_enter_username_${pending.userId}_${messageId}_${selectedAlliance.replace(/\s+/g, '_')}`)
-                    .setLabel('Enter Roblox Username')
-                    .setStyle(ButtonStyle.Primary)
-            );
+            // Build the Roblox username modal
+            const { ModalBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
+            const modal = new ModalBuilder()
+                .setCustomId(`verify_username_modal_${interaction.user.id}_${sessionKey}_${isNotFound ? '__NOT_FOUND__' : selectedAlliance.replace(/\s+/g, '_')}`)
+                .setTitle('Step 2 — Roblox Username');
 
-           await interaction.update({
-                embeds: [new EmbedBuilder()
-                    .setTitle('✅ Alliance Selected')
-                    .setDescription(
-                        `You selected **${selectedAlliance}**.\n\n` +
-                        `Click the button below to enter your Roblox username so we can verify your eligibility. 💜\n\n` +
-                        `*Only you can see this message.*`
+            const modalComponents = [
+                new ActionRowBuilder().addComponents(
+                    new TextInputBuilder()
+                        .setCustomId('roblox_username')
+                        .setLabel('Your Roblox Username')
+                        .setStyle(TextInputStyle.Short)
+                        .setPlaceholder('e.g. RobloxUser123')
+                        .setRequired(true)
+                        .setMaxLength(50)
+                )
+            ];
+
+            if (isNotFound) {
+                modalComponents.push(
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('alliance_name_claim')
+                            .setLabel('What alliance do you represent?')
+                            .setStyle(TextInputStyle.Short)
+                            .setPlaceholder('e.g. Sakura Cafe')
+                            .setRequired(true)
+                            .setMaxLength(100)
+                    ),
+                    new ActionRowBuilder().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('invited_by')
+                            .setLabel('Who invited you? (staff member name)')
+                            .setStyle(TextInputStyle.Short)
+                            .setPlaceholder('e.g. Nina')
+                            .setRequired(false)
+                            .setMaxLength(100)
                     )
-                    .setColor(0x9B59B6)
-                    .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
-                    .setTimestamp()],
-                components: [enterUsernameRow],
-                content: ''
-            });
+                );
+            }
 
-
+            modal.addComponents(...modalComponents);
+            await interaction.showModal(modal);
 
         } catch (err) {
             console.error('Error handling alliance verify select:', err);
@@ -1080,6 +1495,56 @@ client.on('interactionCreate', async (interaction) => {
         return;
     }
 
+    // ── Verify Me button — start the new step-by-step flow ──
+    if (interaction.customId === 'verify_start') {
+        try {
+            const { loadAlliances } = require('./utils/allianceStorage');
+            const alliances = await loadAlliances().catch(() => []);
+
+            const sessionKey = `${interaction.user.id}_${Date.now()}`;
+
+            // Build alliance dropdown options (max 25 total including the 2 fixed options)
+            const allianceOptions = alliances.slice(0, 23).map(a => ({
+                label: a.groupName.length > 100 ? a.groupName.substring(0, 97) + '...' : a.groupName,
+                value: a.groupName.length > 100 ? a.groupName.substring(0, 97) + '...' : a.groupName
+            }));
+            allianceOptions.push({ label: '👤 Staff Member (not an alliance rep)', value: '__STAFF__' });
+            allianceOptions.push({ label: '❓ My alliance isn\'t listed', value: '__NOT_FOUND__' });
+
+            console.log(`📋 Alliance dropdown: ${alliances.length} alliances loaded, showing ${allianceOptions.length} options`);
+
+            const selectMenu = new StringSelectMenuBuilder()
+                .setCustomId(`verify_alliance_select_${sessionKey}`)
+                .setPlaceholder('Scroll to find your alliance...')
+                .addOptions(allianceOptions);
+
+            const row = new ActionRowBuilder().addComponents(selectMenu);
+
+            const embed = new EmbedBuilder()
+                .setTitle('🤝 Step 1 of 3 — Select Your Alliance')
+                .setDescription(
+                    `Welcome, <@${interaction.user.id}>! Let's get you verified. 💜\n\n` +
+                    `**Please select the alliance you represent** from the dropdown below.\n\n` +
+                    `> If you're a Kavià staff member, select **Staff Member**.\n` +
+                    `> If your alliance isn't listed, select **My alliance isn't listed**.\n\n` +
+                    `*Only you can see this message.*`
+                )
+                .setColor(0x9B59B6)
+                .setFooter({ text: 'Kavià Café — Alliance Hub Verification • Step 1 of 3' })
+                .setTimestamp();
+
+            await interaction.reply({ embeds: [embed], components: [row], ephemeral: true });
+
+            // Start 1-hour session timeout
+            startVerificationTimeout(client, interaction.user.id);
+
+        } catch (err) {
+            console.error('Error handling verify_start:', err);
+            await interaction.reply({ content: '❌ Something went wrong. Please try again!', ephemeral: true }).catch(() => {});
+        }
+        return;
+    }
+
     // ── Verification enter username button ──
     if (interaction.customId.startsWith('verify_enter_username_')) {
         try {
@@ -1151,15 +1616,23 @@ client.on('interactionCreate', async (interaction) => {
         try {
             const withoutPrefix = interaction.customId.replace('verify_recheck_', '');
             const firstUnderscore = withoutPrefix.indexOf('_');
-            const secondUnderscore = withoutPrefix.indexOf('_', firstUnderscore + 1);
-            const thirdUnderscore = withoutPrefix.indexOf('_', secondUnderscore + 1);
             const userId = withoutPrefix.substring(0, firstUnderscore);
-            const messageId = withoutPrefix.substring(firstUnderscore + 1, secondUnderscore);
-            const robloxUsername = withoutPrefix.substring(secondUnderscore + 1, thirdUnderscore);
-            const allianceName = withoutPrefix.substring(thirdUnderscore + 1).replace(/_/g, ' ');
+            const sessionKey = withoutPrefix.substring(firstUnderscore + 1);
 
             if (interaction.user.id !== userId) {
                 return interaction.reply({ content: '❌ This is not your verification session.', ephemeral: true });
+            }
+
+            // Look up robloxUsername and allianceName from the recheck session store
+            const recheckSession = recheckSessions.get(sessionKey);
+            const robloxUsername = recheckSession?.robloxUsername || null;
+            const allianceName = recheckSession?.allianceName || null;
+
+            if (!robloxUsername) {
+                return interaction.reply({
+                    content: '❌ Your verification session has expired. Please post in the verification channel to start again.',
+                    ephemeral: true
+                });
             }
 
             await interaction.deferUpdate();
@@ -1183,7 +1656,7 @@ client.on('interactionCreate', async (interaction) => {
                         .setTitle('❌ Roblox Username Not Found')
                         .setDescription(
                             `We couldn't find a Roblox account with the username **${robloxUsername}**.\n\n` +
-                            `Please post in <#${VERIFICATION_CHANNEL_ID}> again to restart your verification.`
+                            `Please post in <#${activeVerificationChannelId}> again to restart your verification.`
                         )
                         .setColor('Red')
                         .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
@@ -1193,18 +1666,66 @@ client.on('interactionCreate', async (interaction) => {
             }
 
             let inKaviaGroup = false;
+            let userGroupIds = [];
             try {
                 const groupRes = await axios.get(`https://groups.roblox.com/v1/users/${robloxUserId}/groups/roles`);
                 const groups = groupRes.data?.data || [];
                 inKaviaGroup = groups.some(g => g.group?.id === KAVIA_ROBLOX_GROUP_ID);
+                userGroupIds = groups.map(g => g.group?.id).filter(Boolean);
             } catch (err) {
                 console.error('Roblox group check failed:', err);
             }
 
+            // ── Roblox group blacklist check ──────────────────────────────
+            if (userGroupIds.length > 0) {
+                const now = Date.now();
+                const blacklistEntries = await RobloxGroupBlacklist.find({ groupId: { $in: userGroupIds } }).catch(() => []);
+                const activeEntry = blacklistEntries.find(e => !e.expiresAt || e.expiresAt.getTime() > now);
+                if (activeEntry) {
+                    // Add user to watchedUsers if not already there
+                    if (!activeEntry.watchedUsers.includes(userId)) {
+                        await RobloxGroupBlacklist.updateOne(
+                            { _id: activeEntry._id },
+                            { $addToSet: { watchedUsers: userId } }
+                        ).catch(() => {});
+                    }
+                    // DM the user
+                    const dmEmbed = new EmbedBuilder()
+                        .setTitle('⛔ Verification Denied — Blacklisted Roblox Group')
+                        .setDescription(
+                            `Your Roblox account (**${robloxUsername}**) is a member of a group that has been blacklisted from the **Kavià Café Alliance Hub**.\n\n` +
+                            `**Blacklisted Group:** ${activeEntry.groupName} (ID: \`${activeEntry.groupId}\`)\n` +
+                            `**Reason:** ${activeEntry.reason}\n\n` +
+                            `To join the Alliance Hub, you must leave the blacklisted group and then try verifying again.\n` +
+                            `If you believe this is a mistake, please contact Kavià Café leadership.`
+                        )
+                        .setColor('DarkRed')
+                        .setFooter({ text: 'Kavià Café — Alliance Hub' })
+                        .setTimestamp();
+                    try { await interaction.user.send({ embeds: [dmEmbed] }); } catch {}
+                    // Kick from guild
+                    const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+                    const member = guild?.members.cache.get(userId) || await guild?.members.fetch(userId).catch(() => null);
+                    if (member) await member.kick(`Member of blacklisted Roblox group: ${activeEntry.groupName}`).catch(() => {});
+                    return interaction.editReply({
+                        embeds: [new EmbedBuilder()
+                            .setTitle('⛔ Verification Denied')
+                            .setDescription(`Your Roblox account is a member of a blacklisted group (**${activeEntry.groupName}**). You have been removed from the server. Check your DMs for details.`)
+                            .setColor('DarkRed')
+                            .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
+                            .setTimestamp()],
+                        components: []
+                    });
+                }
+            }
+
             if (!inKaviaGroup) {
+                // Keep session data fresh so the next re-check can look it up
+                if (robloxUsername) recheckSessions.set(sessionKey, { robloxUsername, allianceName });
+
                 const recheckRow = new ActionRowBuilder().addComponents(
                     new ButtonBuilder()
-                        .setCustomId(`verify_recheck_${userId}_${messageId}_${robloxUsername}_${allianceName.replace(/\s+/g, '_')}`)
+                        .setCustomId(`verify_recheck_${userId}_${sessionKey}`)
                         .setLabel('🔄 Re-check Eligibility')
                         .setStyle(ButtonStyle.Primary)
                 );
@@ -1224,7 +1745,53 @@ client.on('interactionCreate', async (interaction) => {
                 });
             }
 
-            await handleVerificationPass(interaction, client, userId, messageId, allianceName, robloxUsername, robloxUserId);
+            // Passed — advance to proof of invite step
+            const verifyChannel = await client.channels.fetch(activeVerificationChannelId).catch(() => null);
+            let stepMsgId = null;
+            if (verifyChannel) {
+                const stepMsg = await verifyChannel.send({
+                    embeds: [new EmbedBuilder()
+                        .setTitle('📸 Step 3 of 3 — Proof of Invite')
+                        .setDescription(
+                            `Almost done, <@${userId}>! 💜\n\n` +
+                            `Please **send a screenshot or image link** in this channel as proof that you were invited.\n\n` +
+                            `> You can attach an image directly, or paste an image URL.`
+                        )
+                        .setColor(0x9B59B6)
+                        .setFooter({ text: 'Kavià Café — Alliance Hub Verification • Step 3 of 3' })
+                        .setTimestamp()]
+                });
+                stepMsgId = stepMsg.id;
+                trackVerifyBotMessage(userId, stepMsgId);
+            }
+
+            verifyProofPending.set(userId, {
+                userId,
+                userTag: interaction.user.tag,
+                sessionKey: messageId,
+                allianceName,
+                allianceNameClaim: null,
+                invitedBy: null,
+                robloxUsername,
+                robloxUserId,
+                inKaviaGroup,
+                stepMessageId: stepMsgId,
+                messageIds: [stepMsgId].filter(Boolean),
+                proofUrl: null
+            });
+
+            await interaction.editReply({
+                embeds: [new EmbedBuilder()
+                    .setTitle('✅ Step 2 Complete — Roblox Verified!')
+                    .setDescription(
+                        `**${robloxUsername}** is now verified in the Kavià Café Roblox group! ✅\n\n` +
+                        `**Head to <#${activeVerificationChannelId}>** and send your proof of invite to complete verification. 💜`
+                    )
+                    .setColor(0x9B59B6)
+                    .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
+                    .setTimestamp()],
+                components: []
+            });
 
         } catch (err) {
             console.error('Error handling verify_recheck:', err);
@@ -1293,9 +1860,10 @@ client.on('interactionCreate', async (interaction) => {
     // ── Verification Accept ──
     if (interaction.customId.startsWith('verify_accept_')) {
         try {
-            const parts = interaction.customId.replace('verify_accept_', '').split('_');
-            const userId = parts[0];
-            const messageId = parts[1];
+            const withoutPrefix = interaction.customId.replace('verify_accept_', '');
+            const firstUnderscore = withoutPrefix.indexOf('_');
+            const userId = withoutPrefix.substring(0, firstUnderscore);
+            const messageId = withoutPrefix.substring(firstUnderscore + 1);
 
             const guild = await client.guilds.fetch(ALLIANCE_GUILD_ID).catch(() => null);
             if (!guild) return interaction.reply({ content: '❌ Guild not found.', ephemeral: true });
@@ -1307,6 +1875,12 @@ client.on('interactionCreate', async (interaction) => {
             let allianceName = null;
             let allianceChannel = null;
             let isStaffVerification = pending?.selectedAlliance === '__STAFF__';
+
+            // Remove the unverified role now that they're accepted
+            await member.roles.remove(UNVERIFIED_ROLE_ID).catch(() => {});
+
+            // Clear the verification reminder record — they're verified, no more pings needed
+            await ReminderState.deleteOne({ key: `verify_reminder_${userId}` }).catch(() => {});
 
             if (isStaffVerification) {
                 await member.roles.add('1417981534421520515').catch(console.error);
@@ -1334,6 +1908,11 @@ client.on('interactionCreate', async (interaction) => {
                         alliance.markModified('theirRepIds');
                         alliance.markModified('theirReps');
                         await saveAlliance(alliance).catch(console.error);
+
+                        // If they now have 2+ reps, clear the missing-rep reminder record
+                        if (alliance.theirRepIds.length >= 2) {
+                            await ReminderState.deleteOne({ key: `missing_rep_${alliance.groupName}` }).catch(() => {});
+                        }
                     }
 
                     // Send welcome message in alliance channel
@@ -1375,18 +1954,13 @@ client.on('interactionCreate', async (interaction) => {
                 pendingVerifications.delete(messageId);
             }
 
-        // Delete original verification message and prompt message
-            if (messageId) {
-                const verifyChannel = await client.channels.fetch(VERIFICATION_CHANNEL_ID).catch(() => null);
-                if (verifyChannel) {
-                    const originalMsg = await verifyChannel.messages.fetch(messageId).catch(() => null);
-                    if (originalMsg) await originalMsg.delete().catch(console.error);
-                    if (pending?.promptMessageId) {
-                        const promptMsg = await verifyChannel.messages.fetch(pending.promptMessageId).catch(() => null);
-                        if (promptMsg) await promptMsg.delete().catch(console.error);
-                    }
-                }
-            }
+            // Clean all user messages from the verification channel
+            await cleanVerificationChannelForUser(client, userId);
+            pendingVerifications.delete(messageId);
+            // Clear 1-hour timeout — they've been verified
+            const _vt1 = verificationTimeouts.get(userId);
+            if (_vt1?.timeoutHandle) clearTimeout(_vt1.timeoutHandle);
+            verificationTimeouts.delete(userId);
 
             // Update the log message
             await interaction.update({
@@ -1450,9 +2024,10 @@ client.on('interactionCreate', async (interaction) => {
     if (interaction.customId.startsWith('verify_deny_')) {
         try {
             const { ModalBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
-            const parts = interaction.customId.replace('verify_deny_', '').split('_');
-            const userId = parts[0];
-            const messageId = parts[1];
+            const withoutDenyPrefix = interaction.customId.replace('verify_deny_', '');
+            const firstUnderscoreDeny = withoutDenyPrefix.indexOf('_');
+            const userId = withoutDenyPrefix.substring(0, firstUnderscoreDeny);
+            const messageId = withoutDenyPrefix.substring(firstUnderscoreDeny + 1);
 
             const modal = new ModalBuilder()
                 .setCustomId(`verify_deny_modal_${userId}_${messageId}`)
@@ -1729,8 +2304,15 @@ client.on('interactionCreate', async (interaction) => {
         return;
     }
 
-    const starttraining = client.commands.get('starttraining');
-    if (starttraining) await starttraining.handleButton(interaction, client);
+    if (interaction.customId.startsWith('training_') || interaction.customId.startsWith('bt_') ||
+        interaction.customId.startsWith('blast_yes_') || interaction.customId.startsWith('blast_no_') ||
+        interaction.customId.startsWith('section_done_') || interaction.customId.startsWith('section_help_') ||
+        interaction.customId.startsWith('quiz_') || interaction.customId.startsWith('resolve_help_') ||
+        interaction.customId.startsWith('ageverify_accept_') || interaction.customId.startsWith('ageverify_deny_')) {
+        const starttraining = client.commands.get('starttraining');
+        if (starttraining) await starttraining.handleButton(interaction, client);
+        return;
+    }
 });
 
 // Handle modals
@@ -1780,6 +2362,10 @@ client.on('interactionCreate', async (interaction) => {
         const eventRequest = client.commands.get('event-request');
         if (eventRequest) await eventRequest.handleModal(interaction, client);
     }
+    if (interaction.customId === 'rgb_add_modal') {
+        const rgbl = client.commands.get('roblox-group-blacklist');
+        if (rgbl) await rgbl.handleModal(interaction, client);
+    }
 
     // ── Verification username modal ──
     if (interaction.customId.startsWith('verify_username_modal_')) {
@@ -1820,7 +2406,7 @@ client.on('interactionCreate', async (interaction) => {
                         .setDescription(
                             `It looks like you're not currently in the **main Kavià Café Discord server**.\n\n` +
                             `You must be in our main server to verify as an Allied Representative.\n\n` +
-                            `Once you've joined, please post in <#${VERIFICATION_CHANNEL_ID}> again to restart. 💜`
+                            `Once you've joined, please post in <#${activeVerificationChannelId}> again to restart. 💜`
                         )
                         .setColor('Red')
                         .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
@@ -1852,7 +2438,7 @@ client.on('interactionCreate', async (interaction) => {
                         .setTitle('❌ Roblox Username Not Found')
                         .setDescription(
                             `We couldn't find a Roblox account with the username **${robloxUsername}**.\n\n` +
-                            `Please double-check your username and post in <#${VERIFICATION_CHANNEL_ID}> again to restart. 💜`
+                            `Please double-check your username and post in <#${activeVerificationChannelId}> again to restart. 💜`
                         )
                         .setColor('Red')
                         .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
@@ -1862,18 +2448,69 @@ client.on('interactionCreate', async (interaction) => {
 
             // ── Check Kavià Roblox group ──
             let inKaviaGroup = false;
+            let userGroupIds = [];
             try {
                 const groupRes = await axios.get(`https://groups.roblox.com/v1/users/${robloxUserId}/groups/roles`);
                 const groups = groupRes.data?.data || [];
                 inKaviaGroup = groups.some(g => g.group?.id === KAVIA_ROBLOX_GROUP_ID);
+                userGroupIds = groups.map(g => g.group?.id).filter(Boolean);
             } catch (err) {
                 console.error('Roblox group check failed:', err);
             }
 
+            // ── Roblox group blacklist check ──────────────────────────────
+            if (userGroupIds.length > 0) {
+                const now = Date.now();
+                const blacklistEntries = await RobloxGroupBlacklist.find({ groupId: { $in: userGroupIds } }).catch(() => []);
+                const activeEntry = blacklistEntries.find(e => !e.expiresAt || e.expiresAt.getTime() > now);
+                if (activeEntry) {
+                    if (!activeEntry.watchedUsers.includes(userId)) {
+                        await RobloxGroupBlacklist.updateOne(
+                            { _id: activeEntry._id },
+                            { $addToSet: { watchedUsers: userId } }
+                        ).catch(() => {});
+                    }
+                    const dmEmbed = new EmbedBuilder()
+                        .setTitle('⛔ Verification Denied — Blacklisted Roblox Group')
+                        .setDescription(
+                            `Your Roblox account (**${robloxUsername}**) is a member of a group that has been blacklisted from the **Kavià Café Alliance Hub**.\n\n` +
+                            `**Blacklisted Group:** ${activeEntry.groupName} (ID: \`${activeEntry.groupId}\`)\n` +
+                            `**Reason:** ${activeEntry.reason}\n\n` +
+                            `To join the Alliance Hub, you must leave the blacklisted group and then try verifying again.\n` +
+                            `If you believe this is a mistake, please contact Kavià Café leadership.`
+                        )
+                        .setColor('DarkRed')
+                        .setFooter({ text: 'Kavià Café — Alliance Hub' })
+                        .setTimestamp();
+                    try { await interaction.user.send({ embeds: [dmEmbed] }); } catch {}
+                    const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+                    const guildMember = guild?.members.cache.get(userId) || await guild?.members.fetch(userId).catch(() => null);
+                    if (guildMember) await guildMember.kick(`Member of blacklisted Roblox group: ${activeEntry.groupName}`).catch(() => {});
+                    return interaction.editReply({
+                        embeds: [new EmbedBuilder()
+                            .setTitle('⛔ Verification Denied')
+                            .setDescription(`Your Roblox account is a member of a blacklisted group (**${activeEntry.groupName}**). You have been removed from the server. Check your DMs for details.`)
+                            .setColor('DarkRed')
+                            .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
+                            .setTimestamp()],
+                        components: []
+                    });
+                }
+            }
+
+            // Extract the session key — it's the second segment of the customId
+            // Format: verify_username_modal_<userId>_<sessionKey>_<alliancePart>
+            // sessionKey may contain underscores (it's a userId_timestamp), so we need to re-derive
+            // We already have userId (firstUnderscore), so sessionKey = messageId (which is actually the sessionKey)
+            const sessionKey = messageId; // messageId variable holds the sessionKey from parsing above
+
             if (!inKaviaGroup) {
+                // Store session data so the recheck handler can retrieve it without embedding it in the ID
+                recheckSessions.set(sessionKey, { robloxUsername, allianceName });
+
                 const recheckRow = new ActionRowBuilder().addComponents(
                     new ButtonBuilder()
-                        .setCustomId(`verify_recheck_${userId}_${messageId}_${robloxUsername}_${allianceName.replace(/\s+/g, '_')}`)
+                        .setCustomId(`verify_recheck_${userId}_${sessionKey}`)
                         .setLabel('🔄 Re-check Eligibility')
                         .setStyle(ButtonStyle.Primary)
                 );
@@ -1893,8 +2530,57 @@ client.on('interactionCreate', async (interaction) => {
                 });
             }
 
-            // ── All checks passed ──
-            await handleVerificationPass(interaction, client, userId, messageId, allianceName, robloxUsername, robloxUserId, allianceNameClaim, invitedBy);
+            // ── All checks passed — Step 3: Proof of Invite ──
+            // Post a message in the verification channel prompting them to upload proof
+            const verifyChannel = await client.channels.fetch(activeVerificationChannelId).catch(() => null);
+            let stepMsgId = null;
+            if (verifyChannel) {
+                const stepMsg = await verifyChannel.send({
+                    embeds: [new EmbedBuilder()
+                        .setTitle('📸 Step 3 of 3 — Proof of Invite')
+                        .setDescription(
+                            `Almost done, <@${userId}>! 💜\n\n` +
+                            `Please **send a screenshot or image link** in this channel as proof that you were invited to the Alliance Hub.\n\n` +
+                            `> You can attach an image directly, or paste an image URL.\n\n` +
+                            `*Only your next message will be captured — anything else will be deleted automatically.*`
+                        )
+                        .setColor(0x9B59B6)
+                        .setFooter({ text: 'Kavià Café — Alliance Hub Verification • Step 3 of 3' })
+                        .setTimestamp()],
+                    components: []
+                });
+                stepMsgId = stepMsg.id;
+                trackVerifyBotMessage(userId, stepMsgId);
+            }
+
+            // Store session so messageCreate can capture their proof
+            verifyProofPending.set(userId, {
+                userId,
+                userTag: interaction.user.tag,
+                sessionKey,
+                allianceName,
+                allianceNameClaim: allianceNameClaim || null,
+                invitedBy: invitedBy || null,
+                robloxUsername,
+                robloxUserId,
+                inKaviaGroup,
+                stepMessageId: stepMsgId,
+                messageIds: [stepMsgId].filter(Boolean),
+                proofUrl: null
+            });
+
+            await interaction.editReply({
+                embeds: [new EmbedBuilder()
+                    .setTitle('✅ Step 2 Complete — Roblox Verified!')
+                    .setDescription(
+                        `Great news! **${robloxUsername}** is verified as a Kavià Café Roblox group member. ✅\n\n` +
+                        `**Head to <#${activeVerificationChannelId}>** and send your proof of invite (a screenshot or image link) to complete your verification. 💜`
+                    )
+                    .setColor(0x9B59B6)
+                    .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
+                    .setTimestamp()],
+                components: []
+            });
 
         } catch (err) {
             console.error('Error handling verify_username_modal:', err);
@@ -1953,6 +2639,11 @@ client.on('interactionCreate', async (interaction) => {
                     existing.markModified('theirRepIds');
                     existing.markModified('theirReps');
                     await saveAlliance(existing).catch(console.error);
+
+                    // If they now have 2+ reps, clear the missing-rep reminder record
+                    if (existing.theirRepIds.length >= 2) {
+                        await ReminderState.deleteOne({ key: `missing_rep_${existing.groupName}` }).catch(() => {});
+                    }
                 }
             } else {
                 // Create the alliance
@@ -2050,7 +2741,7 @@ client.on('interactionCreate', async (interaction) => {
                 }).catch(console.error);
 
                 // Delete original verification messages
-                const verifyChannel = await client.channels.fetch(VERIFICATION_CHANNEL_ID).catch(() => null);
+                const verifyChannel = await client.channels.fetch(activeVerificationChannelId).catch(() => null);
                 if (verifyChannel) {
                     const originalMsg = await verifyChannel.messages.fetch(messageId).catch(() => null);
                     if (originalMsg) await originalMsg.delete().catch(console.error);
@@ -2094,20 +2785,24 @@ client.on('interactionCreate', async (interaction) => {
                 components: []
             });
 
-           if (messageId) {
-                const verifyChannel = await client.channels.fetch(VERIFICATION_CHANNEL_ID).catch(() => null);
-                if (verifyChannel) {
-                    const originalMsg = await verifyChannel.messages.fetch(messageId).catch(() => null);
-                    if (originalMsg) await originalMsg.delete().catch(console.error);
-                    const pendingEntry = pendingVerifications.get(messageId);
-                    if (pendingEntry?.promptMessageId) {
-                        const promptMsg = await verifyChannel.messages.fetch(pendingEntry.promptMessageId).catch(() => null);
-                        if (promptMsg) await promptMsg.delete().catch(console.error);
-                    }
-                }
-            }
-
             pendingVerifications.delete(messageId);
+
+            // Clean all user messages from verification channel
+            await cleanVerificationChannelForUser(client, userId);
+            // Clear 1-hour timeout — session resolved
+            const _vt2 = verificationTimeouts.get(userId);
+            if (_vt2?.timeoutHandle) clearTimeout(_vt2.timeoutHandle);
+            verificationTimeouts.delete(userId);
+
+            // Remove the unverified role if still present (they may re-verify)
+            try {
+                const guild = await client.guilds.fetch(ALLIANCE_GUILD_ID).catch(() => null);
+                if (guild) {
+                    const member = await guild.members.fetch(userId).catch(() => null);
+                    // Keep unverified role — they were denied and need to re-verify
+                    // (don't remove it on deny so the 24hr reminder still pings them)
+                }
+            } catch {}
 
             try {
                 const user = await client.users.fetch(userId);
@@ -2118,7 +2813,7 @@ client.on('interactionCreate', async (interaction) => {
                             `Hey <@${userId}>,\n\n` +
                             `Unfortunately your verification submission was **denied**.\n\n` +
                             `**Reason:** ${reason}\n\n` +
-                            `Please resubmit your verification in <#${VERIFICATION_CHANNEL_ID}> making sure to follow the format correctly and include all required information. 💜`
+                            `Please click the **✨ Verify Me** button in <#${activeVerificationChannelId}> to restart your verification. 💜`
                         )
                         .setColor('Red')
                         .setFooter({ text: 'Kavià Café — Alliance Hub' })
@@ -2133,6 +2828,7 @@ client.on('interactionCreate', async (interaction) => {
     }
 });
 
+
 // Handle messages
 client.on('messageCreate', async (message) => {
     if (message.author.bot) return;
@@ -2142,87 +2838,138 @@ client.on('messageCreate', async (message) => {
         stats.hubMessage(message.author.id);
     }
 
-    if (message.guild?.id === ALLIANCE_GUILD_ID && message.channel.id === VERIFICATION_CHANNEL_ID) {
-        try {
-            await message.react('⏳').catch(console.error);
+    // ── Proof-of-invite capture in verification channel ──
+    // When a user is in the verifyProofPending Map, their next message with an attachment or link is their proof
+    if (message.guild?.id === ALLIANCE_GUILD_ID && message.channel.id === activeVerificationChannelId) {
+        const proofSession = verifyProofPending.get(message.author.id);
+        if (proofSession) {
+            const imageUrl = message.attachments.first()?.url || null;
+            const textContent = message.content.trim();
+            const hasProof = imageUrl || textContent.startsWith('http');
 
-            const { loadAlliances } = require('./utils/allianceStorage');
-            const alliances = await loadAlliances().catch(() => []);
-
-            pendingVerifications.set(message.id, {
-                userId: message.author.id,
-                userTag: message.author.tag,
-                content: message.content,
-                imageUrl: message.attachments.first()?.url || null,
-                selectedAlliance: null,
-                messageId: message.id
-            });
-
-            if (alliances.length === 0) {
-                const verifyLogChannel = await client.channels.fetch(VERIFICATION_LOG_CHANNEL_ID).catch(() => null);
-                if (!verifyLogChannel) return;
-
-                const row = new ActionRowBuilder().addComponents(
-                    new ButtonBuilder()
-                        .setCustomId(`verify_accept_${message.author.id}_${message.id}`)
-                        .setLabel('✅ Accept')
-                        .setStyle(ButtonStyle.Success),
-                    new ButtonBuilder()
-                        .setCustomId(`verify_deny_${message.author.id}_${message.id}`)
-                        .setLabel('❌ Deny')
-                        .setStyle(ButtonStyle.Danger)
-                );
-
-                const embed = new EmbedBuilder()
-                    .setTitle('📋 New Verification Submission')
-                    .setColor(0x9B59B6)
-                    .addFields(
-                        { name: 'User', value: `<@${message.author.id}> (${message.author.tag})`, inline: true },
-                        { name: 'Submitted At', value: new Date().toLocaleString(), inline: true },
-                        { name: 'Message Content', value: message.content || '*No text*', inline: false }
-                    )
-                    .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
-                    .setTimestamp();
-
-                const imageUrl = message.attachments.first()?.url || null;
-                if (imageUrl) embed.setImage(imageUrl);
-
-                await verifyLogChannel.send({
-                    content: `<@&${ALLOWED_ROLE_ID}>`,
-                    embeds: [embed],
-                    components: [row],
-                    allowedMentions: { roles: [ALLOWED_ROLE_ID] }
-                });
+            if (!hasProof) {
+                // Not a valid proof — delete and prompt again
+                await message.delete().catch(() => {});
+                try {
+                    const channel = await client.channels.fetch(activeVerificationChannelId).catch(() => null);
+                    if (channel) {
+                        const warn = await channel.send({
+                            content: `<@${message.author.id}> Please attach a **screenshot** or paste an **image link** as your proof of invite. 💜`
+                        });
+                        setTimeout(() => warn.delete().catch(() => {}), 8_000);
+                    }
+                } catch {}
                 return;
             }
 
-            const options = alliances.slice(0, 25).map(a => ({
-                label: a.groupName,
-                value: a.groupName
-            }));
+            proofSession.proofUrl = imageUrl || textContent;
+            proofSession.messageIds.push(message.id);
+            verifyProofPending.delete(message.author.id);
 
-            options.push({ label: '👤 Staff Member (Not an Alliance Rep)', value: '__STAFF__' });
-            options.push({ label: '❓ My alliance isn\'t listed', value: '__NOT_FOUND__' });
+            // Delete the proof message from the channel after capturing it
+            await message.delete().catch(() => {});
 
-            const selectMenu = new StringSelectMenuBuilder()
-                .setCustomId(`verify_alliance_select_${message.id}`)
-                .setPlaceholder('Select the alliance you represent...')
-                .addOptions(options.slice(0, 25));
+            // Send to verification log
+            const verifyLogChannel = await client.channels.fetch(VERIFICATION_LOG_CHANNEL_ID).catch(() => null);
+            if (!verifyLogChannel) return;
 
-            const row = new ActionRowBuilder().addComponents(selectMenu);
+            const sessionKey = proofSession.sessionKey;
+            const isNotFound = proofSession.allianceName === '__NOT_FOUND__';
 
-           const verifyPrompt = await message.reply({
-                content: `Hey <@${message.author.id}>! 👋 Thanks for submitting your verification.\n\nPlease select which alliance you represent from the dropdown below so we can assign you the correct roles automatically! 💜`,
-                components: [row]
+            const embed = new EmbedBuilder()
+                .setTitle('📋 New Verification Submission')
+                .setColor(0x9B59B6)
+                .addFields(
+                    { name: 'User', value: `<@${proofSession.userId}> (${proofSession.userTag})`, inline: true },
+                    { name: 'Submitted At', value: new Date().toLocaleString(), inline: true },
+                    { name: 'Alliance', value: isNotFound
+                        ? `❓ Not Listed — "${proofSession.allianceNameClaim || 'Unknown'}"` 
+                        : proofSession.allianceName, inline: false },
+                    { name: 'Roblox Username', value: proofSession.robloxUsername, inline: true },
+                    { name: 'In Roblox Group?', value: proofSession.inKaviaGroup ? '✅ Yes' : '❌ No', inline: true }
+                )
+                .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
+                .setTimestamp();
+
+            if (proofSession.invitedBy) embed.addFields({ name: 'Invited By', value: proofSession.invitedBy, inline: true });
+            if (proofSession.proofUrl) embed.setImage(proofSession.proofUrl);
+
+            const components = [];
+            if (isNotFound) {
+                components.push(new ActionRowBuilder().addComponents(
+                    new ButtonBuilder()
+                        .setCustomId(`verify_create_alliance_${proofSession.userId}_${sessionKey}`)
+                        .setLabel('✅ Verify + Create Alliance')
+                        .setStyle(ButtonStyle.Success),
+                    new ButtonBuilder()
+                        .setCustomId(`verify_accept_${proofSession.userId}_${sessionKey}`)
+                        .setLabel('✅ Verify Only')
+                        .setStyle(ButtonStyle.Primary),
+                    new ButtonBuilder()
+                        .setCustomId(`verify_deny_${proofSession.userId}_${sessionKey}`)
+                        .setLabel('❌ Deny')
+                        .setStyle(ButtonStyle.Danger)
+                ));
+            } else {
+                components.push(new ActionRowBuilder().addComponents(
+                    new ButtonBuilder()
+                        .setCustomId(`verify_accept_${proofSession.userId}_${sessionKey}`)
+                        .setLabel('✅ Accept')
+                        .setStyle(ButtonStyle.Success),
+                    new ButtonBuilder()
+                        .setCustomId(`verify_deny_${proofSession.userId}_${sessionKey}`)
+                        .setLabel('❌ Deny')
+                        .setStyle(ButtonStyle.Danger)
+                ));
+            }
+
+            await verifyLogChannel.send({
+                content: `<@&${ALLOWED_ROLE_ID}>`,
+                embeds: [embed],
+                components,
+                allowedMentions: { roles: [ALLOWED_ROLE_ID] }
             });
 
-            // Store the prompt message ID so we can delete it later
-            const pending = pendingVerifications.get(message.id);
-            if (pending) pending.promptMessageId = verifyPrompt.id;
+            // Store in pendingVerifications for accept/deny handlers
+            pendingVerifications.set(sessionKey, {
+                userId: proofSession.userId,
+                userTag: proofSession.userTag,
+                selectedAlliance: proofSession.allianceName,
+                allianceNameClaim: proofSession.allianceNameClaim || null,
+                invitedBy: proofSession.invitedBy || null,
+                robloxUsername: proofSession.robloxUsername,
+                robloxUserId: proofSession.robloxUserId,
+                proofUrl: proofSession.proofUrl,
+                messageIds: proofSession.messageIds
+            });
 
-        } catch (err) {
-            console.error('Error handling verification message:', err);
+            // Update the step message to show submitted
+            if (proofSession.stepMessageId) {
+                const channel = await client.channels.fetch(activeVerificationChannelId).catch(() => null);
+                if (channel) {
+                    const stepMsg = await channel.messages.fetch(proofSession.stepMessageId).catch(() => null);
+                    if (stepMsg) {
+                        await stepMsg.edit({
+                            embeds: [new EmbedBuilder()
+                                .setTitle('✅ Verification Submitted!')
+                                .setDescription(
+                                    `Your verification has been submitted and is now being reviewed by our PR team. You'll receive a DM once a decision has been made. 💜\n\n` +
+                                    `*Please don't send any more messages here — this channel will be cleaned up once your verification is processed.*`
+                                )
+                                .setColor('Green')
+                                .setFooter({ text: 'Kavià Café — Alliance Hub Verification' })
+                                .setTimestamp()],
+                            components: []
+                        }).catch(() => {});
+                    }
+                }
+            }
+            return;
         }
+
+        // Any other message in the verify channel from a non-pending user — delete it
+        // (keep bots and pinned messages alone)
+        await message.delete().catch(() => {});
         return;
     }
 
@@ -2235,8 +2982,122 @@ client.on('messageCreate', async (message) => {
         return;
     }
 
+    // ── Pay system: capture Roblox username replies in DMs ──
+    const payCalc = client.commands.get('pay-calculate');
+    if (payCalc?.handleDM) await payCalc.handleDM(message, client);
+
     const starttraining = client.commands.get('starttraining');
     if (starttraining) await starttraining.handleMessage(message, client);
 });
+
+
+// ── Weekly Roblox group blacklist scan ──────────────────────────────────────
+async function runBlacklistWatchScan(client) {
+    try {
+        const entries = await RobloxGroupBlacklist.find({ 'watchedUsers.0': { $exists: true } }).catch(() => []);
+        const now = Date.now();
+        const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID) || await client.guilds.fetch(ALLIANCE_GUILD_ID).catch(() => null);
+        if (!guild) return;
+
+        for (const entry of entries) {
+            // Skip if expired blacklist
+            if (entry.expiresAt && entry.expiresAt.getTime() <= now) continue;
+
+            const usersToRemove = [];
+
+            for (const watchedUserId of entry.watchedUsers) {
+                try {
+                    // Look up their linked Roblox account via pendingVerifications or alliance data
+                    // We'll use the Roblox API by fetching the guild member's roles and finding their
+                    // roblox link stored in the alliance data. For watched users we need their robloxUserId.
+                    // We store it via their Discord id — search all alliances for their theirRepIds
+                    const { Alliance } = require('./db');
+                    const alliances = await Alliance.find({ theirRepIds: watchedUserId }).catch(() => []);
+                    let robloxUserId = null;
+                    // Try to find robloxUserId via the verificationLogs or directly via username lookup
+                    // Best effort: check if they're still in the guild first
+                    const member = guild.members.cache.get(watchedUserId) || await guild.members.fetch(watchedUserId).catch(() => null);
+                    if (!member) {
+                        // No longer in server — remove from watch list
+                        usersToRemove.push(watchedUserId);
+                        continue;
+                    }
+
+                    // We need their Roblox username — stored in verificationLogs (not in DB).
+                    // As a practical approach: skip the deep check if we can't resolve the Roblox account.
+                    // The robloxUsername is stored in verifyProofPending but that's in-memory and lost on restart.
+                    // Best option: scan via their Discord nickname (format is usually "Roblox | Username")
+                    const nick = member.nickname || '';
+                    const nickMatch = nick.match(/\|\s*(.+)$/);
+                    if (!nickMatch) continue;
+
+                    const robloxUsername = nickMatch[1].trim();
+                    // Look up Roblox user ID
+                    const userRes = await axios.get(`https://users.roblox.com/v1/usernames/users`, {
+                        data: { usernames: [robloxUsername], excludeBannedUsers: false },
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' }
+                    }).catch(() => null);
+                    robloxUserId = userRes?.data?.data?.[0]?.id || null;
+                    if (!robloxUserId) continue;
+
+                    // Check their current groups
+                    const groupRes = await axios.get(`https://groups.roblox.com/v1/users/${robloxUserId}/groups/roles`).catch(() => null);
+                    const currentGroupIds = (groupRes?.data?.data || []).map(g => g.group?.id).filter(Boolean);
+
+                    if (currentGroupIds.includes(entry.groupId)) {
+                        // They rejoined the blacklisted group — kick and DM again
+                        const dmEmbed = new EmbedBuilder()
+                            .setTitle('⛔ Removed from Kavià Alliance Hub')
+                            .setDescription(
+                                `You have been removed from the **Kavià Café Alliance Hub** because your Roblox account (**${robloxUsername}**) is a member of a blacklisted group.\n\n` +
+                                `**Blacklisted Group:** ${entry.groupName} (ID: \`${entry.groupId}\`)\n` +
+                                `**Reason:** ${entry.reason}\n\n` +
+                                `You were previously removed for membership in this group. Since you have rejoined it, you have been removed from the server again.\n` +
+                                `If you wish to rejoin the Alliance Hub, you must permanently leave the blacklisted group.\n` +
+                                `If you believe this is a mistake, please contact Kavià Café leadership.`
+                            )
+                            .setColor('DarkRed')
+                            .setFooter({ text: 'Kavià Café — Alliance Hub' })
+                            .setTimestamp();
+                        try { await member.send({ embeds: [dmEmbed] }); } catch {}
+                        await member.kick(`Rejoined blacklisted Roblox group: ${entry.groupName}`).catch(() => {});
+
+                        // Log to the log channel
+                        const logCh = client.channels.cache.get(LOG_CHANNEL_ID);
+                        if (logCh) {
+                            await logCh.send({ embeds: [new EmbedBuilder()
+                                .setTitle('🔁 Watched User Re-Kicked (Blacklist Scan)')
+                                .setDescription(`<@${watchedUserId}> (${robloxUsername}) rejoined blacklisted group **${entry.groupName}** and was removed from the server.`)
+                                .setColor('DarkRed')
+                                .setTimestamp()] });
+                        }
+                    } else {
+                        // They are no longer in the group — remove from watchlist
+                        usersToRemove.push(watchedUserId);
+                    }
+                } catch (err) {
+                    console.error(`[Blacklist scan] Error checking watched user ${watchedUserId}:`, err);
+                }
+            }
+
+            if (usersToRemove.length > 0) {
+                await RobloxGroupBlacklist.updateOne(
+                    { _id: entry._id },
+                    { $pull: { watchedUsers: { $in: usersToRemove } } }
+                ).catch(() => {});
+            }
+        }
+    } catch (err) {
+        console.error('[Blacklist scan] Error:', err);
+    }
+}
+
+function startBlacklistWatchLoop(client) {
+    const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
+    // Run once at startup, then weekly
+    setTimeout(() => runBlacklistWatchScan(client), 60_000); // 1 min delay so guild is ready
+    setInterval(() => runBlacklistWatchScan(client), SEVEN_DAYS);
+}
 
 client.login(process.env.TOKEN);
