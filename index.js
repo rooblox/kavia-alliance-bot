@@ -599,8 +599,8 @@ client.once('ready', async () => {
             // ── Catch-up scan: detect replies sent while bot was offline ──
             // Only run for sessions not already responded/confirmed
             for (const [channelId, session] of checkinCmd.activeCheckins.entries()) {
-                if (session.responded || session.confirmed) {
-                    console.log(`[checkin catch-up] ${session.groupName} (${channelId}): skipped — already ${session.confirmed ? 'confirmed' : 'responded/pending'}`);
+                if (session.confirmed) {
+                    console.log(`[checkin catch-up] ${session.groupName} (${channelId}): skipped — already confirmed`);
                     continue;
                 }
                 try {
@@ -615,6 +615,19 @@ client.once('ready', async () => {
                     if (!messages) continue;
                     // Oldest first, so the first rep reply wins
                     const sorted = [...messages.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+
+                    // Marked responded: skip only if the staff confirmation embed was actually posted.
+                    // (A crashed earlier run could mark responded without posting it.)
+                    if (session.responded) {
+                        const hasStaffEmbed = sorted.some(m =>
+                            m.author.id === client.user.id &&
+                            m.embeds[0]?.title?.startsWith('📋 Check-In Response'));
+                        if (hasStaffEmbed) {
+                            console.log(`[checkin catch-up] ${session.groupName} (${channelId}): skipped — already pending staff review`);
+                            continue;
+                        }
+                        console.log(`[checkin catch-up] ${session.groupName} (${channelId}): marked responded but no staff embed found — repairing`);
+                    }
                     let repMessage = null;
                     const nonReps = [];
                     for (const m of sorted) {
