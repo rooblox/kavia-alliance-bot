@@ -638,8 +638,9 @@ client.once('ready', async () => {
                             .setLabel('✅ Confirm Response')
                             .setStyle(ButtonStyle.Success)
                     );
+                    const CATCHUP_STAFF_ROLE_ID = '1485100238715883720';
                     await channel.send({
-                        content: `<@&${STAFF_ROLE_ID}>`,
+                        content: `<@&${CATCHUP_STAFF_ROLE_ID}>`,
                         embeds: [new EmbedBuilder()
                             .setTitle('📋 Check-In Response Received (Catch-up)')
                             .setColor('Blue')
@@ -652,7 +653,7 @@ client.once('ready', async () => {
                             .setFooter({ text: 'Only PR Leadership can confirm this response.' })
                             .setTimestamp()],
                         components: [row],
-                        allowedMentions: { roles: [STAFF_ROLE_ID] }
+                        allowedMentions: { roles: [CATCHUP_STAFF_ROLE_ID] }
                     }).catch(() => {});
 
                     console.log(`[checkin catch-up] Detected missed response in ${session.groupName} from ${repMessage.author.tag}`);
