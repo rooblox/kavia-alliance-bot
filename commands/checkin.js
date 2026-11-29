@@ -9,6 +9,18 @@ const STAFF_ROLE_ID = '1485100238715883720';
 
 const activeCheckins = new Map();
 
+// A member counts as a rep for a check-in channel if they have the global Allied Reps role,
+// the alliance's own rep role, or are listed in the alliance's theirRepIds.
+function isAllianceRep(member, channelId, alliances = []) {
+    if (!member) return false;
+    if (member.roles.cache.has(ALLIED_REPS_ROLE_ID)) return true;
+    const alliance = (alliances || []).find(a => a.welcomeChannelId === channelId);
+    if (!alliance) return false;
+    if (alliance.repRoleId && member.roles.cache.has(alliance.repRoleId)) return true;
+    if (Array.isArray(alliance.theirRepIds) && alliance.theirRepIds.includes(member.id)) return true;
+    return false;
+}
+
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('checkin')
@@ -259,12 +271,11 @@ module.exports = {
         if (message.author.bot) return;
         if (!message.guild) return;
 
-        const member = await message.guild.members.fetch(message.author.id).catch(() => null);
-        if (!member) return;
-        if (!member.roles.cache.has(ALLIED_REPS_ROLE_ID)) return;
-
         const checkin = activeCheckins.get(message.channel.id);
         if (!checkin || checkin.responded || checkin.confirmed) return;
+
+        const member = await message.guild.members.fetch(message.author.id).catch(() => null);
+        if (!isAllianceRep(member, message.channel.id, checkin.alliances)) return;
 
         checkin.responded = true;
 
@@ -361,7 +372,8 @@ module.exports = {
         }
     },
 
-    activeCheckins
+    activeCheckins,
+    isAllianceRep
 };
 
 module.exports.activeCheckins = activeCheckins;
