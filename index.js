@@ -595,6 +595,64 @@ client.once('ready', async () => {
                 loaded++;
             }
             console.log(`✅ Reloaded ${loaded} active checkin session(s) from MongoDB`);
+
+            // ── Catch-up scan: detect replies sent while bot was offline ──
+            // Only run for sessions not already responded/confirmed
+            for (const [channelId, session] of checkinCmd.activeCheckins.entries()) {
+                if (session.responded || session.confirmed) continue;
+                try {
+                    const channel = await client.channels.fetch(channelId).catch(() => null);
+                    if (!channel) continue;
+                    const guild = channel.guild;
+                    // Fetch last 30 messages in the channel
+                    const messages = await channel.messages.fetch({ limit: 30 }).catch(() => null);
+                    if (!messages) continue;
+                    // Find the first message after the checkin was sent, from an allied rep (not a bot)
+                    const repMessage = messages.find(m =>
+                        !m.author.bot &&
+                        m.createdTimestamp > session.startedAt &&
+                        guild.members.cache.get(m.author.id)?.roles.cache.has(ALLIED_REPS_ROLE_ID)
+                    );
+                    if (!repMessage) continue;
+
+                    // Mark as responded in memory and DB
+                    session.responded = true;
+                    await CheckinSession.findOneAndUpdate(
+                        { channelId },
+                        { responded: true },
+                        { new: true }
+                    ).catch(() => {});
+
+                    // Post the staff confirmation embed
+                    const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+                    const row = new ActionRowBuilder().addComponents(
+                        new ButtonBuilder()
+                            .setCustomId(`checkin_confirm_${channelId}`)
+                            .setLabel('✅ Confirm Response')
+                            .setStyle(ButtonStyle.Success)
+                    );
+                    await channel.send({
+                        content: `<@&${STAFF_ROLE_ID}>`,
+                        embeds: [new EmbedBuilder()
+                            .setTitle('📋 Check-In Response Received (Catch-up)')
+                            .setColor('Blue')
+                            .addFields(
+                                { name: 'Alliance', value: session.groupName, inline: true },
+                                { name: 'Responded By', value: repMessage.author.tag, inline: true },
+                                { name: 'Response', value: repMessage.content.slice(0, 1024) || 'No text content', inline: false },
+                                { name: 'Note', value: '⚠️ This response was sent while the bot was offline and detected on restart.', inline: false }
+                            )
+                            .setFooter({ text: 'Only PR Leadership can confirm this response.' })
+                            .setTimestamp()],
+                        components: [row],
+                        allowedMentions: { roles: [STAFF_ROLE_ID] }
+                    }).catch(() => {});
+
+                    console.log(`[checkin catch-up] Detected missed response in ${session.groupName} from ${repMessage.author.tag}`);
+                } catch (e) {
+                    console.error(`[checkin catch-up] Error checking ${channelId}:`, e);
+                }
+            }
         }
     } catch (err) {
         console.error('❌ Failed to reload checkin sessions:', err);
