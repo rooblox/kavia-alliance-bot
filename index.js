@@ -610,17 +610,24 @@ client.once('ready', async () => {
                     // Find the first non-bot message sent after the checkin started
                     // Fetch each author from the API to get accurate roles (cache may be empty at startup)
                     let repMessage = null;
+                    console.log(`[checkin catch-up] Scanning ${session.groupName} | startedAt: ${session.startedAt} | msgs: ${messages.size}`);
                     for (const m of messages.values()) {
                         if (m.author.bot) continue;
+                        console.log(`[checkin catch-up]   msg from ${m.author.tag} at ${m.createdTimestamp} | after start: ${m.createdTimestamp > session.startedAt}`);
                         if (m.createdTimestamp <= session.startedAt) continue;
                         const member = guild.members.cache.get(m.author.id)
                             || await guild.members.fetch(m.author.id).catch(() => null);
-                        if (member?.roles.cache.has(ALLIED_REPS_ROLE_ID)) {
+                        const hasRole = member?.roles.cache.has(ALLIED_REPS_ROLE_ID);
+                        console.log(`[checkin catch-up]   hasAllyRole: ${hasRole}`);
+                        if (hasRole) {
                             repMessage = m;
                             break;
                         }
                     }
-                    if (!repMessage) continue;
+                    if (!repMessage) {
+                        console.log(`[checkin catch-up] No rep message found for ${session.groupName}`);
+                        continue;
+                    }
 
                     // Mark as responded in memory and DB
                     session.responded = true;
