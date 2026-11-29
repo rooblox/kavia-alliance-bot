@@ -21,6 +21,17 @@ const TEAM_CATEGORY_MAP = {
     5: '1536082236653178910'
 };
 
+// Put a new rep into slot 1 or 2 without touching the other slot.
+// Any extra reps beyond 2 (e.g. added through verification) are kept.
+function applyRepSlots(oldIds, slot1Id, slot2Id) {
+    const slots = [oldIds[0] || null, oldIds[1] || null];
+    if (slot1Id) slots[0] = slot1Id;
+    if (slot2Id) slots[1] = slot2Id;
+    if (slots[0] && slots[0] === slots[1]) slots[1] = null; // same person in both slots
+    const extras = oldIds.slice(2).filter(id => !slots.includes(id));
+    return [...slots.filter(Boolean), ...extras];
+}
+
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('alliance-edit')
@@ -125,62 +136,62 @@ module.exports = {
             }
 
             // ── Update their reps ──
+            // Each option only replaces its own slot: setting rep 2 keeps rep 1, and vice versa.
             let removedTheirRepIds = [];
             if (theirRep1 || theirRep2) {
-                const oldTheirRepIds = alliance.theirRepIds || [];
-                removedTheirRepIds = oldTheirRepIds.filter(id =>
-                    id !== theirRep1?.id && id !== theirRep2?.id
-                );
+                const oldTheirRepIds = [...(alliance.theirRepIds || [])];
+                const newTheirRepIds = applyRepSlots(oldTheirRepIds, theirRep1?.id, theirRep2?.id);
+                removedTheirRepIds = oldTheirRepIds.filter(id => !newTheirRepIds.includes(id));
+                const addedTheirRepIds = newTheirRepIds.filter(id => !oldTheirRepIds.includes(id));
 
-                // Remove roles from old reps
-                for (const repId of oldTheirRepIds) {
+                // Strip roles only from reps who were actually replaced
+                const allAlliances = removedTheirRepIds.length ? await loadAlliances().catch(() => []) : [];
+                for (const repId of removedTheirRepIds) {
                     const member = await guild.members.fetch(repId).catch(() => null);
-                    if (member) {
-                        if (alliance.repRoleId) await member.roles.remove(alliance.repRoleId).catch(console.error);
-                        await member.roles.remove(ALLIED_REPS_ROLE_ID).catch(console.error);
-                    }
+                    if (!member) continue;
+                    if (alliance.repRoleId) await member.roles.remove(alliance.repRoleId).catch(console.error);
+                    // Keep Allied Reps if they still represent another alliance
+                    const repElsewhere = allAlliances.some(a =>
+                        a.groupName !== alliance.groupName && (a.theirRepIds || []).includes(repId));
+                    if (!repElsewhere) await member.roles.remove(ALLIED_REPS_ROLE_ID).catch(console.error);
                 }
 
-                const newTheirRepIds = [];
-                if (theirRep1) {
-                    if (alliance.repRoleId) await theirRep1.roles.add(alliance.repRoleId).catch(console.error);
-                    await theirRep1.roles.add(ALLIED_REPS_ROLE_ID).catch(console.error);
-                    newTheirRepIds.push(theirRep1.id);
-                }
-                if (theirRep2) {
-                    if (alliance.repRoleId) await theirRep2.roles.add(alliance.repRoleId).catch(console.error);
-                    await theirRep2.roles.add(ALLIED_REPS_ROLE_ID).catch(console.error);
-                    newTheirRepIds.push(theirRep2.id);
+                // Give roles to new reps
+                for (const repId of addedTheirRepIds) {
+                    const member = [theirRep1, theirRep2].find(m => m?.id === repId)
+                        || await guild.members.fetch(repId).catch(() => null);
+                    if (!member) continue;
+                    if (alliance.repRoleId) await member.roles.add(alliance.repRoleId).catch(console.error);
+                    await member.roles.add(ALLIED_REPS_ROLE_ID).catch(console.error);
                 }
 
                 alliance.theirRepIds = newTheirRepIds;
-                alliance.theirReps = newTheirRepIds.map(id => `<@${id}>`).join(' ');
+                alliance.theirReps = newTheirRepIds.map(id => `<@${id}>`).join(' ') || 'N/A';
                 alliance.markModified('theirRepIds');
                 alliance.markModified('theirReps');
             }
 
-            // ── Update our reps ──
+            // ── Update our reps ── (same slot rule)
             if (ourRep1 || ourRep2) {
-                const oldOurRepIds = alliance.ourRepIds || [];
-                for (const repId of oldOurRepIds) {
-                    const member = await guild.members.fetch(repId).catch(() => null);
-                    if (member && alliance.ourRepRoleId) {
-                        await member.roles.remove(alliance.ourRepRoleId).catch(console.error);
+                const oldOurRepIds = [...(alliance.ourRepIds || [])];
+                const newOurRepIds = applyRepSlots(oldOurRepIds, ourRep1?.id, ourRep2?.id);
+                const removedOurRepIds = oldOurRepIds.filter(id => !newOurRepIds.includes(id));
+                const addedOurRepIds = newOurRepIds.filter(id => !oldOurRepIds.includes(id));
+
+                if (alliance.ourRepRoleId) {
+                    for (const repId of removedOurRepIds) {
+                        const member = await guild.members.fetch(repId).catch(() => null);
+                        if (member) await member.roles.remove(alliance.ourRepRoleId).catch(console.error);
+                    }
+                    for (const repId of addedOurRepIds) {
+                        const member = [ourRep1, ourRep2].find(m => m?.id === repId)
+                            || await guild.members.fetch(repId).catch(() => null);
+                        if (member) await member.roles.add(alliance.ourRepRoleId).catch(console.error);
                     }
                 }
 
-                const newOurRepIds = [];
-                if (ourRep1) {
-                    if (alliance.ourRepRoleId) await ourRep1.roles.add(alliance.ourRepRoleId).catch(console.error);
-                    newOurRepIds.push(ourRep1.id);
-                }
-                if (ourRep2) {
-                    if (alliance.ourRepRoleId) await ourRep2.roles.add(alliance.ourRepRoleId).catch(console.error);
-                    newOurRepIds.push(ourRep2.id);
-                }
-
                 alliance.ourRepIds = newOurRepIds;
-                alliance.ourReps = newOurRepIds.map(id => `<@${id}>`).join(' ');
+                alliance.ourReps = newOurRepIds.map(id => `<@${id}>`).join(' ') || 'N/A';
                 alliance.markModified('ourRepIds');
                 alliance.markModified('ourReps');
             }
@@ -260,8 +271,8 @@ module.exports = {
             if ((ourRep1 || ourRep2) && alliance.welcomeChannelId) {
                 const channel = await client.channels.fetch(alliance.welcomeChannelId).catch(() => null);
                 if (channel) {
-                    const ourRepsArray = [ourRep1, ourRep2].filter(Boolean);
-                    const welcomeMessage = `:tada: **Updated Representative Pair! | Kavi Café x ${newGroupName || groupName}** :tada:\n\nWe'd like to introduce your updated Kavi Café representative pair!\n\n:busts_in_silhouette: **Your Representative Pair**\nPlease meet your Kavi Café representatives:\n\n**• ${ourRepsArray[0] ? `<@${ourRepsArray[0].id}>` : 'TBD'}**\n**• ${ourRepsArray[1] ? `<@${ourRepsArray[1].id}>` : 'TBD'}**\n\n:handshake: We look forward to continuing our strong partnership!\n\n:coffee::sparkles: Thank you for being an amazing alliance — **Kavi Café** appreciates you! :sparkles::coffee:`;
+                    const ourRepsArray = alliance.ourRepIds || [];
+                    const welcomeMessage = `:tada: **Updated Representative Pair! | Kavi Café x ${newGroupName || groupName}** :tada:\n\nWe'd like to introduce your updated Kavi Café representative pair!\n\n:busts_in_silhouette: **Your Representative Pair**\nPlease meet your Kavi Café representatives:\n\n**• ${ourRepsArray[0] ? `<@${ourRepsArray[0]}>` : 'TBD'}**\n**• ${ourRepsArray[1] ? `<@${ourRepsArray[1]}>` : 'TBD'}**\n\n:handshake: We look forward to continuing our strong partnership!\n\n:coffee::sparkles: Thank you for being an amazing alliance — **Kavi Café** appreciates you! :sparkles::coffee:`;
                     await channel.send({ content: welcomeMessage });
                 }
             }
