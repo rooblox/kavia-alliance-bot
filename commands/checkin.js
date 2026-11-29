@@ -9,6 +9,39 @@ const STAFF_ROLE_ID = '1485100238715883720';
 
 const activeCheckins = new Map();
 
+// Title used when staff mark a detected reply as "not the answers" (the restart scan looks for it)
+const REJECTED_TITLE = '📋 Check-In Response — ↩️ Not the Answers';
+// Title used when the rep deletes the message the bot had picked up
+const DELETED_TITLE = '📋 Check-In Response — 🗑️ Message Deleted';
+// Titles that mean "this detected reply was withdrawn — keep waiting"
+const CLEARED_TITLES = [REJECTED_TITLE, DELETED_TITLE];
+
+// Find the pending staff embed (in the alliance channel) that was posted for a given rep message.
+// Staff embeds include a jump link to the rep's message, which contains its ID.
+async function findStaffEmbedFor(channel, repMessageId, client, afterId) {
+    const recent = await channel.messages.fetch({ limit: 100, ...(afterId ? { after: afterId } : {}) }).catch(() => null);
+    if (!recent) return null;
+    return [...recent.values()].find(m =>
+        m.author.id === client.user.id &&
+        m.embeds[0]?.title?.startsWith('📋 Check-In Response Received') &&
+        m.embeds[0].fields?.some(f => f.value?.includes(repMessageId))
+    ) || null;
+}
+
+// Staff review buttons attached to every detected check-in reply
+function buildReviewRow(channelId) {
+    return new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`checkin_confirm_${channelId}`)
+            .setLabel('✅ Confirm Response')
+            .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+            .setCustomId(`checkin_reject_${channelId}`)
+            .setLabel('↩️ Not the Answers')
+            .setStyle(ButtonStyle.Secondary)
+    );
+}
+
 // A member counts as a rep for a check-in channel if they have the global Allied Reps role,
 // the alliance's own rep role, or are listed in the alliance's theirRepIds.
 function isAllianceRep(member, channelId, alliances = []) {
@@ -19,6 +52,18 @@ function isAllianceRep(member, channelId, alliances = []) {
     if (alliance.repRoleId && member.roles.cache.has(alliance.repRoleId)) return true;
     if (Array.isArray(alliance.theirRepIds) && alliance.theirRepIds.includes(member.id)) return true;
     return false;
+}
+
+// Decide whether a message looks like actual check-in answers (not a question or side comment).
+// Counts as answers if it has 3+ non-empty lines (e.g. "10\n10\nNo\nYes\nYes"),
+// or contains 2+ numbers on one line (e.g. "10/10, 9/10, no, yes, yes").
+function looksLikeCheckinAnswer(content = '') {
+    const text = content.trim();
+    if (!text) return false;
+    const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines.length >= 3) return true;
+    const numbers = text.match(/\b\d{1,2}\b/g) || [];
+    return numbers.length >= 2;
 }
 
 module.exports = {
@@ -180,7 +225,7 @@ module.exports = {
                             { name: 'Started By', value: interaction.user.tag, inline: true },
                             { name: 'Sent To', value: `${sent} alliance(s)`, inline: true },
                             { name: 'Failed', value: failed > 0 ? `${failed} alliance(s)\n${failedAlliances.join('\n')}` : 'None', inline: false },
-                            { name: 'Date', value: new Date().toLocaleString(), inline: false }
+                            { name: 'Date', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: false }
                         )
                         .setTimestamp()]
                 });
@@ -197,9 +242,11 @@ module.exports = {
     },
 
     async handleButton(interaction, client) {
-        if (!interaction.customId.startsWith('checkin_confirm_')) return;
+        const isConfirm = interaction.customId.startsWith('checkin_confirm_');
+        const isReject = interaction.customId.startsWith('checkin_reject_');
+        if (!isConfirm && !isReject) return;
 
-        const channelId = interaction.customId.replace('checkin_confirm_', '');
+        const channelId = interaction.customId.replace(isConfirm ? 'checkin_confirm_' : 'checkin_reject_', '');
         const checkin = activeCheckins.get(channelId);
 
         if (!checkin) {
@@ -208,7 +255,26 @@ module.exports = {
 
         const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
         if (!member || !member.roles.cache.has(STAFF_ROLE_ID)) {
-            return interaction.reply({ content: '❌ Only PR Leadership can confirm check-in responses.', ephemeral: true });
+            return interaction.reply({ content: '❌ Only PR Leadership can review check-in responses.', ephemeral: true });
+        }
+
+        // ── Not the answers: reset so the bot waits for the next proper reply ──
+        if (isReject) {
+            checkin.responded = false;
+            await CheckinSession.findOneAndUpdate(
+                { channelId },
+                { responded: false },
+                { new: true }
+            ).catch(() => {});
+
+            await interaction.update({
+                embeds: [EmbedBuilder.from(interaction.message.embeds[0])
+                    .setColor('Grey')
+                    .setTitle(REJECTED_TITLE)
+                    .setFooter({ text: `Marked by ${interaction.user.tag} • Waiting for the real answers` })],
+                components: []
+            });
+            return;
         }
 
         checkin.confirmed = true;
@@ -267,6 +333,71 @@ module.exports = {
         await CheckinSession.deleteOne({ channelId }).catch(() => {});
     },
 
+    // Rep deleted the message the bot picked up → withdraw the staff embed and keep waiting.
+    // If they already posted the proper answers afterwards, pick those up straight away.
+    async handleCheckinDelete(message, client) {
+        const channelId = message.channelId;
+        const checkin = activeCheckins.get(channelId);
+        if (!checkin || !checkin.responded || checkin.confirmed) return;
+
+        const channel = message.channel || await client.channels.fetch(channelId).catch(() => null);
+        if (!channel) return;
+
+        const staffMsg = await findStaffEmbedFor(channel, message.id, client, checkin.messageId);
+        if (!staffMsg) return; // the deleted message wasn't the one the bot picked up
+
+        checkin.responded = false;
+        await CheckinSession.findOneAndUpdate({ channelId }, { responded: false }, { new: true }).catch(() => {});
+
+        await staffMsg.edit({
+            embeds: [EmbedBuilder.from(staffMsg.embeds[0])
+                .setColor('Grey')
+                .setTitle(DELETED_TITLE)
+                .setFooter({ text: 'The rep deleted this message • Waiting for the real answers' })],
+            components: []
+        }).catch(() => {});
+
+        console.log(`[checkin] ${checkin.groupName}: picked-up reply was deleted — waiting for a new one`);
+
+        // Look for proper answers already sent after the deleted message
+        const after = await channel.messages.fetch({ limit: 100, after: message.id }).catch(() => null);
+        if (!after) return;
+        const sorted = [...after.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+        for (const m of sorted) {
+            if (m.author.bot) continue;
+            await this.handleCheckinReply(m, client);
+            if (checkin.responded) break;
+        }
+    },
+
+    // Rep edited a message: keep the staff embed in sync, or pick it up if it now looks like answers.
+    async handleCheckinEdit(newMessage, client) {
+        if (newMessage.partial) newMessage = await newMessage.fetch().catch(() => null);
+        if (!newMessage || newMessage.author?.bot || !newMessage.guild) return;
+
+        const checkin = activeCheckins.get(newMessage.channelId);
+        if (!checkin || checkin.confirmed) return;
+        if (newMessage.createdTimestamp <= checkin.startedAt) return;
+
+        if (!checkin.responded) {
+            await this.handleCheckinReply(newMessage, client);
+            return;
+        }
+
+        const staffMsg = await findStaffEmbedFor(newMessage.channel, newMessage.id, client, checkin.messageId);
+        if (!staffMsg) return;
+
+        const embed = EmbedBuilder.from(staffMsg.embeds[0]);
+        embed.setFields(staffMsg.embeds[0].fields.map(f =>
+            f.name === 'Response'
+                ? { name: 'Response (edited)', value: newMessage.content.slice(0, 1024) || 'No text content', inline: false }
+                : f.name === 'Response (edited)'
+                    ? { name: f.name, value: newMessage.content.slice(0, 1024) || 'No text content', inline: false }
+                    : f
+        ));
+        await staffMsg.edit({ embeds: [embed] }).catch(() => {});
+    },
+
     async handleCheckinReply(message, client) {
         if (message.author.bot) return;
         if (!message.guild) return;
@@ -276,6 +407,9 @@ module.exports = {
 
         const member = await message.guild.members.fetch(message.author.id).catch(() => null);
         if (!isAllianceRep(member, message.channel.id, checkin.alliances)) return;
+
+        // Ignore side comments like "it doesn't let me do so" — wait for the real answers
+        if (!looksLikeCheckinAnswer(message.content)) return;
 
         checkin.responded = true;
 
@@ -288,12 +422,7 @@ module.exports = {
 
         await message.react('👀').catch(() => {});
 
-        const row = new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-                .setCustomId(`checkin_confirm_${message.channel.id}`)
-                .setLabel('✅ Confirm Response')
-                .setStyle(ButtonStyle.Success)
-        );
+        const row = buildReviewRow(message.channel.id);
 
         await message.channel.send({
             content: `<@&${STAFF_ROLE_ID}>`,
@@ -304,7 +433,8 @@ module.exports = {
                     { name: 'Alliance', value: checkin.groupName, inline: true },
                     { name: 'Responded By', value: `${message.author.tag}`, inline: true },
                     { name: 'Response', value: message.content.slice(0, 1024) || 'No text content', inline: false },
-                    { name: 'Date', value: new Date().toLocaleString(), inline: false }
+                    { name: 'Message', value: `[Jump to message](${message.url})`, inline: true },
+                    { name: 'Date', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: true }
                 )
                 .setFooter({ text: 'Only PR Leadership can confirm this response.' })
                 .setTimestamp()],
@@ -365,7 +495,7 @@ module.exports = {
                         { name: 'Responded By', value: `${message.author.tag}`, inline: true },
                         { name: 'Channel', value: `<#${message.channel.id}>`, inline: true },
                         { name: 'Response', value: message.content.slice(0, 1024) || 'No text content', inline: false },
-                        { name: 'Date', value: new Date().toLocaleString(), inline: false }
+                        { name: 'Date', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: false }
                     )
                     .setTimestamp()]
             });
@@ -373,7 +503,11 @@ module.exports = {
     },
 
     activeCheckins,
-    isAllianceRep
+    isAllianceRep,
+    looksLikeCheckinAnswer,
+    buildReviewRow,
+    REJECTED_TITLE,
+    CLEARED_TITLES
 };
 
 module.exports.activeCheckins = activeCheckins;

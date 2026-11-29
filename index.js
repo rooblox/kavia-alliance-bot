@@ -485,7 +485,7 @@ async function handleVerificationPass(interaction, client, userId, messageId, al
                     { name: '✅ In Main Discord', value: 'Yes', inline: true },
                     { name: '✅ In Kavià Roblox Group', value: 'Yes', inline: true },
                     ...(invitedBy ? [{ name: '👤 Invited By', value: invitedBy, inline: true }] : []),
-                    { name: 'Submitted At', value: new Date().toLocaleString(), inline: false }
+                    { name: 'Submitted At', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: false }
                 )
                 .setFooter({ text: isNotFound ? 'Kavià Café — Please select the correct alliance below to assign roles' : 'Kavià Café — Alliance Hub Verification • Accepting will auto-assign all roles' })
                 .setTimestamp()],
@@ -621,18 +621,25 @@ client.once('ready', async () => {
                     if (session.responded) {
                         const hasStaffEmbed = sorted.some(m =>
                             m.author.id === client.user.id &&
-                            m.embeds[0]?.title?.startsWith('📋 Check-In Response'));
+                            m.embeds[0]?.title?.startsWith('📋 Check-In Response') &&
+                            !checkinCmd.CLEARED_TITLES.includes(m.embeds[0]?.title));
                         if (hasStaffEmbed) {
                             console.log(`[checkin catch-up] ${session.groupName} (${channelId}): skipped — already pending staff review`);
                             continue;
                         }
                         console.log(`[checkin catch-up] ${session.groupName} (${channelId}): marked responded but no staff embed found — repairing`);
                     }
+                    // If an earlier reply was marked "Not the Answers" or deleted, only look at messages after that
+                    const lastRejected = [...sorted].reverse().find(m =>
+                        m.author.id === client.user.id && checkinCmd.CLEARED_TITLES.includes(m.embeds[0]?.title));
+                    const scanFrom = Math.max(session.startedAt, lastRejected?.createdTimestamp || 0);
+
                     let repMessage = null;
                     const nonReps = [];
                     for (const m of sorted) {
                         if (m.author.bot) continue;
-                        if (m.createdTimestamp <= session.startedAt) continue;
+                        if (m.createdTimestamp <= scanFrom) continue;
+                        if (!checkinCmd.looksLikeCheckinAnswer(m.content)) continue;
                         const member = guild.members.cache.get(m.author.id)
                             || await guild.members.fetch(m.author.id).catch(() => null);
                         if (checkinCmd.isAllianceRep(member, channelId, session.alliances)) {
@@ -656,13 +663,7 @@ client.once('ready', async () => {
                     ).catch(() => {});
 
                     // Post the staff confirmation embed
-                    const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-                    const row = new ActionRowBuilder().addComponents(
-                        new ButtonBuilder()
-                            .setCustomId(`checkin_confirm_${channelId}`)
-                            .setLabel('✅ Confirm Response')
-                            .setStyle(ButtonStyle.Success)
-                    );
+                    const row = checkinCmd.buildReviewRow(channelId);
                     const CATCHUP_STAFF_ROLE_ID = '1485100238715883720';
                     await channel.send({
                         content: `<@&${CATCHUP_STAFF_ROLE_ID}>`,
@@ -673,6 +674,7 @@ client.once('ready', async () => {
                                 { name: 'Alliance', value: session.groupName, inline: true },
                                 { name: 'Responded By', value: repMessage.author.tag, inline: true },
                                 { name: 'Response', value: repMessage.content.slice(0, 1024) || 'No text content', inline: false },
+                                { name: 'Message', value: `[Jump to message](${repMessage.url})`, inline: false },
                                 { name: 'Note', value: '⚠️ This response was sent while the bot was offline and detected on restart.', inline: false }
                             )
                             .setFooter({ text: 'Only PR Leadership can confirm this response.' })
@@ -802,7 +804,7 @@ client.once('ready', async () => {
                                             { name: 'Posted', value: postedLines, inline: false },
                                             { name: 'Not Posted', value: notPostedLines, inline: false },
                                             { name: 'Unclaimed', value: unclaimedLines, inline: false },
-                                            { name: 'Date', value: new Date().toLocaleString(), inline: false }
+                                            { name: 'Date', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: false }
                                         )
                                         .setTimestamp()]
                                 });
@@ -1060,7 +1062,7 @@ client.once('ready', async () => {
                                                 { name: 'Alliance', value: c.groupName, inline: true },
                                                 { name: 'Status', value: '❌ No response within 48 hours', inline: true },
                                                 { name: 'Channel', value: `<#${channelId}>`, inline: true },
-                                                { name: 'Date', value: new Date().toLocaleString(), inline: false }
+                                                { name: 'Date', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: false }
                                             )
                                             .setTimestamp()]
                                     });
@@ -1141,7 +1143,7 @@ client.once('ready', async () => {
                                                 { name: 'Alliance', value: t.groupName, inline: true },
                                                 { name: 'Status', value: '❌ No confirmation within 48 hours', inline: true },
                                                 { name: 'Channel', value: `<#${t.channelId}>`, inline: true },
-                                                { name: 'Date', value: new Date().toLocaleString(), inline: false }
+                                                { name: 'Date', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: false }
                                             )
                                             .setTimestamp()]
                                     });
@@ -1206,7 +1208,7 @@ client.once('ready', async () => {
                             .setTitle('👥 Team Roster — Bot Startup')
                             .setDescription(lines.join('\n\n'))
                             .setColor(0x9B59B6)
-                            .setFooter({ text: `Posted on bot startup — ${new Date().toLocaleString()}` })
+                            .setFooter({ text: `Posted on bot startup — ${new Date().toLocaleString('en-US', { timeZone: 'America/New_York' })} ET` })
                             .setTimestamp()]
                     });
                 }
@@ -1515,7 +1517,7 @@ client.on('interactionCreate', async (interaction) => {
         return;
     }
 
-    if (interaction.customId.startsWith('checkin_confirm_')) {
+    if (interaction.customId.startsWith('checkin_confirm_') || interaction.customId.startsWith('checkin_reject_')) {
         const checkin = client.commands.get('checkin');
         if (checkin) await checkin.handleButton(interaction, client);
         return;
@@ -2249,7 +2251,7 @@ client.on('interactionCreate', async (interaction) => {
                             { name: 'Alliance', value: groupName, inline: true },
                             { name: 'Strike', value: actionLabel === 'strike1' ? 'Strike 1' : 'Strike 2', inline: true },
                             { name: 'Acknowledged By', value: interaction.user.tag, inline: true },
-                            { name: 'Date', value: new Date().toLocaleString(), inline: false }
+                            { name: 'Date', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: false }
                         )
                         .setTimestamp()]
                 });
@@ -2371,7 +2373,7 @@ client.on('interactionCreate', async (interaction) => {
                             { name: 'Alliance', value: groupName, inline: true },
                             { name: 'Action', value: actionLabel, inline: true },
                             { name: 'Acknowledged By', value: interaction.user.tag, inline: true },
-                            { name: 'Date', value: new Date().toLocaleString(), inline: false }
+                            { name: 'Date', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: false }
                         )
                         .setTimestamp()]
                 });
@@ -2920,6 +2922,28 @@ client.on('interactionCreate', async (interaction) => {
 });
 
 
+// Check-in: rep deleted or edited a message the bot may have picked up
+client.on('messageDelete', async (message) => {
+    try {
+        if (!message.guild && !message.guildId) return;
+        const checkin = client.commands.get('checkin');
+        if (checkin?.handleCheckinDelete) await checkin.handleCheckinDelete(message, client);
+    } catch (err) {
+        console.error('[checkin] messageDelete handler error:', err);
+    }
+});
+
+client.on('messageUpdate', async (oldMessage, newMessage) => {
+    try {
+        if (!newMessage.guildId) return;
+        if (oldMessage.content === newMessage.content) return; // embed/pin updates, not real edits
+        const checkin = client.commands.get('checkin');
+        if (checkin?.handleCheckinEdit) await checkin.handleCheckinEdit(newMessage, client);
+    } catch (err) {
+        console.error('[checkin] messageUpdate handler error:', err);
+    }
+});
+
 // Handle messages
 client.on('messageCreate', async (message) => {
     if (message.author.bot) return;
@@ -2972,7 +2996,7 @@ client.on('messageCreate', async (message) => {
                 .setColor(0x9B59B6)
                 .addFields(
                     { name: 'User', value: `<@${proofSession.userId}> (${proofSession.userTag})`, inline: true },
-                    { name: 'Submitted At', value: new Date().toLocaleString(), inline: true },
+                    { name: 'Submitted At', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: true },
                     { name: 'Alliance', value: isNotFound
                         ? `❓ Not Listed — "${proofSession.allianceNameClaim || 'Unknown'}"` 
                         : proofSession.allianceName, inline: false },
