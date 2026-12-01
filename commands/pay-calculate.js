@@ -4,7 +4,8 @@ const {
     TextInputBuilder, TextInputStyle, StringSelectMenuBuilder,
     StringSelectMenuOptionBuilder
 } = require('discord.js');
-const { QotdSchedule, PaySession, StaffRobloxUsername } = require('../db');
+const axios = require('axios');
+const { QotdSchedule, PaySession, StaffRobloxUsername, PayFollowUp } = require('../db');
 
 // ── Constants ──
 const PR_MEMBER_ROLE_ID     = '1417981534421520515';
@@ -68,6 +69,46 @@ function isValidRobloxUsername(name) {
     return /^[A-Za-z0-9_]{3,20}$/.test(name);
 }
 
+const KAVIA_ROBLOX_GROUP_ID = 13827902;
+const KAVIA_GROUP_LINK = 'https://www.roblox.com/communities/13827902/Kavi-Cafe';
+
+// Is this Roblox user in the Kavià Café group? true / false / null (couldn't check)
+async function checkKaviaGroup(robloxUserId) {
+    try {
+        const res = await axios.get(`https://groups.roblox.com/v1/users/${robloxUserId}/groups/roles`, { timeout: 8000 });
+        return (res.data?.data || []).some(g => g.group?.id === KAVIA_ROBLOX_GROUP_ID);
+    } catch {
+        return null;
+    }
+}
+
+// Look up a Roblox username and check Kavià group membership.
+// Returns { status: 'ok' | 'not_found' | 'not_in_group' | 'unverified', name, userId }
+async function lookupRobloxUser(username) {
+    let user;
+    try {
+        const res = await axios.post('https://users.roblox.com/v1/usernames/users',
+            { usernames: [username], excludeBannedUsers: true }, { timeout: 8000 });
+        user = res.data?.data?.[0];
+    } catch {
+        return { status: 'unverified', name: username, userId: null }; // Roblox API down — don't block payment
+    }
+    if (!user) return { status: 'not_found', name: username, userId: null };
+
+    const inGroup = await checkKaviaGroup(user.id);
+    if (inGroup === null) return { status: 'unverified', name: user.name, userId: user.id };
+    return { status: inGroup ? 'ok' : 'not_in_group', name: user.name, userId: user.id };
+}
+
+// What to tell the member when their username can't be accepted
+function lookupProblemMessage(result) {
+    if (result.status === 'not_found') {
+        return `❌ I couldn't find a Roblox account called **${result.name}**. Make sure it's your **username** (not your display name) and try again.`;
+    }
+    return `❌ **${result.name}** isn't in the **Kavià Café** Roblox group, so we can't pay that account.\n` +
+        `Please join here: ${KAVIA_GROUP_LINK}\nThen enter your username again.`;
+}
+
 // Button the member presses in their DM to enter their username (works even after a bot restart)
 function buildRobloxEntryRow(userId, disabledLabel = null) {
     return new ActionRowBuilder().addComponents(
@@ -92,6 +133,7 @@ async function sendRobloxRequest(client, userId, reviewChannelId, reviewMessageI
                     `PR Leadership is processing your monthly pay and needs your **Roblox username** so payment can be sent to the right account.\n\n` +
                     `Press **🎮 Enter Roblox Username** below and type it in. There's no time limit.\n` +
                     `*(You can also just reply to this DM with your username.)*\n\n` +
+                    `⚠️ You must be in the **Kavià Café** Roblox group to be paid — join here if you aren't: ${KAVIA_GROUP_LINK}\n\n` +
                     `You'll only need to do this once — we'll remember it for future months.\n\n` +
                     `*Example:* \`Connor_iRBLX\``
                 )
@@ -108,14 +150,16 @@ async function sendRobloxRequest(client, userId, reviewChannelId, reviewMessageI
 }
 
 // Save a member's Roblox username (this month + remembered for future months) and update their review card
-async function saveRobloxUsername(userId, robloxUsername, client) {
+async function saveRobloxUsername(userId, robloxUsername, client, robloxUserId = null, inGroup = null) {
     paySession[userId].robloxUsername = robloxUsername;
+    paySession[userId].robloxUserId = robloxUserId;
+    paySession[userId].robloxInGroup = inGroup;
     const request = pendingRobloxRequests.get(userId);
     pendingRobloxRequests.delete(userId);
     await saveSession();
     await StaffRobloxUsername.findOneAndUpdate(
         { userId },
-        { robloxUsername, updatedAt: new Date() },
+        { robloxUsername, robloxUserId, updatedAt: new Date() },
         { upsert: true }
     ).catch(err => console.error('[pay] Failed to remember Roblox username:', err));
 
@@ -133,6 +177,163 @@ async function saveRobloxUsername(userId, robloxUsername, client) {
         });
     } catch (err) {
         console.error('Failed to update review embed with Roblox username:', err);
+    }
+}
+
+const GROUP_WAIT_MS = 14 * 24 * 60 * 60 * 1000; // Roblox needs 14 days in the group before a payout
+const FOLLOWUP_CHECK_MS = 15 * 60 * 1000;
+
+// Is the bot waiting on a Roblox username from this member (this month's review, or a re-request)?
+async function isAwaitingUsername(userId) {
+    if (pendingRobloxRequests.has(userId) && paySession?.[userId]) return true;
+    return !!(await PayFollowUp.exists({ kind: 'username', memberId: userId, done: false }).catch(() => null));
+}
+
+// Check and save a Roblox username a member sent (from the DM form or a typed reply).
+// Returns { ok: true, name } or { ok: false, text } with what to tell the member.
+async function acceptRobloxUsername(userId, raw, client) {
+    await loadSession();
+    const inSession = !!paySession?.[userId];
+    const followUps = await PayFollowUp.find({ kind: 'username', memberId: userId, done: false }).catch(() => []);
+    if (!inSession && !followUps.length) {
+        return { ok: false, text: '❌ This request is no longer active. Please message PR Leadership with your Roblox username.' };
+    }
+
+    const name = raw.trim().replace(/^@/, '');
+    if (!isValidRobloxUsername(name)) {
+        return { ok: false, text: '❌ That doesn\'t look like a Roblox username. Usernames are 3–20 letters, numbers or underscores, with no spaces.' };
+    }
+
+    const result = await lookupRobloxUser(name);
+    if (result.status === 'not_found' || result.status === 'not_in_group') {
+        return { ok: false, text: lookupProblemMessage(result) };
+    }
+    const inGroup = result.status === 'ok' ? true : null;
+
+    if (inSession) {
+        await saveRobloxUsername(userId, result.name, client, result.userId, inGroup);
+    } else {
+        await StaffRobloxUsername.findOneAndUpdate(
+            { userId },
+            { robloxUsername: result.name, robloxUserId: result.userId, updatedAt: new Date() },
+            { upsert: true }
+        ).catch(err => console.error('[pay] Failed to remember Roblox username:', err));
+    }
+
+    // Tell whoever re-requested it
+    for (const f of followUps) {
+        try {
+            const requester = await client.users.fetch(f.requesterId);
+            await requester.send({
+                embeds: [new EmbedBuilder()
+                    .setTitle('🎮 Roblox Username Received')
+                    .setDescription(`<@${userId}> sent their Roblox username: **${result.name}**\n${groupStatusText({ robloxUsername: result.name, robloxInGroup: inGroup })}`)
+                    .setColor(0x2ECC71)
+                    .setFooter({ text: 'Kavià Café — Pay System' })
+                    .setTimestamp()]
+            });
+        } catch (err) {
+            console.error('[pay] Could not DM requester about username:', err.message);
+        }
+        f.done = true;
+        await f.save().catch(() => {});
+    }
+
+    return { ok: true, name: result.name };
+}
+
+// Dropdowns on the Finalize summary: pick members who need a 2-week wait, or a username re-request.
+// Option value is "userId|amount" so these keep working even after the pay session is cleared.
+function buildFollowUpRows(records) {
+    const options = records.slice(0, 25).map(r => ({
+        label: (r.displayName || r.tag || r.userId).slice(0, 100),
+        value: `${r.userId}|${r.finalPay}`,
+        description: `${r.finalPay} R$ • ${r.robloxUsername || 'no username'}`.slice(0, 100)
+    }));
+    if (!options.length) return [];
+    return [
+        new ActionRowBuilder().addComponents(
+            new StringSelectMenuBuilder()
+                .setCustomId('pay_wait_select')
+                .setPlaceholder('⏳ Not in group long enough — remind me in 2 weeks')
+                .setMinValues(1)
+                .setMaxValues(options.length)
+                .addOptions(options)
+        ),
+        new ActionRowBuilder().addComponents(
+            new StringSelectMenuBuilder()
+                .setCustomId('pay_rerequest_select')
+                .setPlaceholder('🎮 Request Roblox username again')
+                .setMinValues(1)
+                .setMaxValues(options.length)
+                .addOptions(options)
+        )
+    ];
+}
+
+// Find a member's review card in the review channel (so a re-request can still update it)
+async function findReviewCard(client, userId) {
+    const channel = await client.channels.fetch(REVIEW_LOG_CHANNEL_ID).catch(() => null);
+    if (!channel) return null;
+    const messages = await channel.messages.fetch({ limit: 100 }).catch(() => null);
+    return messages?.find(m =>
+        m.author.id === client.user.id &&
+        m.components?.[0]?.components?.some(c => c.customId === `pay_override_${userId}`)
+    ) || null;
+}
+
+// Send any 2-week reminders that are due (runs every 15 minutes and on startup)
+async function runFollowUps(client) {
+    const due = await PayFollowUp.find({ kind: 'group_wait', done: false, dueAt: { $lte: new Date() } }).catch(() => []);
+    for (const f of due) {
+        const saved = await StaffRobloxUsername.findOne({ userId: f.memberId }).lean().catch(() => null);
+        let usernameLine = '🎮 *(no Roblox username saved)*';
+        if (saved) {
+            let inGroup;
+            if (saved.robloxUserId) inGroup = await checkKaviaGroup(saved.robloxUserId);
+            else {
+                const r = await lookupRobloxUser(saved.robloxUsername);
+                inGroup = r.status === 'ok' ? true : r.status === 'not_in_group' ? false : null;
+            }
+            usernameLine = `🎮 **${saved.robloxUsername}** — ${groupStatusText({ robloxUsername: saved.robloxUsername, robloxInGroup: inGroup })}`;
+        }
+
+        const payload = {
+            content: `<@${f.requesterId}>`,
+            embeds: [new EmbedBuilder()
+                .setTitle('⏰ Pay Reminder — 2 Weeks Are Up')
+                .setDescription(
+                    `It's been 2 weeks since you marked <@${f.memberId}> as **not in the group long enough**.\n` +
+                    `They should now be eligible for a group payout.\n\n` +
+                    `💵 Amount: **${f.amount ?? '?'} R$**\n${usernameLine}\n\n` +
+                    `Press **✅ Mark as Paid** once you've paid them — they'll get a DM.`
+                )
+                .setColor(0xF1C40F)
+                .setFooter({ text: 'Kavià Café — Pay System' })
+                .setTimestamp()],
+            components: [new ActionRowBuilder().addComponents(
+                new ButtonBuilder()
+                    .setCustomId(`pay_followup_paid_${f._id}`)
+                    .setLabel('✅ Mark as Paid')
+                    .setStyle(ButtonStyle.Success)
+            )]
+        };
+
+        // DM the person who set the reminder; if their DMs are closed, post in the review channel instead
+        let delivered = false;
+        try {
+            const requester = await client.users.fetch(f.requesterId);
+            await requester.send({ ...payload, content: undefined });
+            delivered = true;
+        } catch { /* fall through */ }
+        if (!delivered) {
+            const channel = await client.channels.fetch(REVIEW_LOG_CHANNEL_ID).catch(() => null);
+            if (channel) await channel.send({ ...payload, allowedMentions: { users: [f.requesterId] } }).catch(() => {});
+        }
+
+        f.done = true;
+        await f.save().catch(() => {});
+        console.log(`[pay] Sent 2-week pay reminder for ${f.memberId} to ${f.requesterId}`);
     }
 }
 
@@ -201,8 +402,22 @@ async function buildMemberRecord(member, guild) {
     const finalPay = Math.max(0, base - totalDeductions);
     const msgCount = getMemberMessageCount(member.id);
 
-    // Use the username they gave in a previous month, if any
+    // Use the username they gave in a previous month, if any, and re-check they're still in the group
     const saved = await StaffRobloxUsername.findOne({ userId: member.id }).lean().catch(() => null);
+    let robloxUserId = saved?.robloxUserId || null;
+    let robloxInGroup = null;
+    if (saved) {
+        if (robloxUserId) {
+            robloxInGroup = await checkKaviaGroup(robloxUserId);
+        } else {
+            const result = await lookupRobloxUser(saved.robloxUsername);
+            robloxUserId = result.userId;
+            robloxInGroup = result.status === 'ok' ? true : result.status === 'not_in_group' ? false : null;
+            if (robloxUserId) {
+                await StaffRobloxUsername.updateOne({ userId: member.id }, { robloxUserId }).catch(() => {});
+            }
+        }
+    }
 
     return {
         userId: member.id,
@@ -216,8 +431,18 @@ async function buildMemberRecord(member, guild) {
         overrideBy: null,
         overrideReason: null,
         msgCount,
-        robloxUsername: saved?.robloxUsername || null
+        robloxUsername: saved?.robloxUsername || null,
+        robloxUserId,
+        robloxInGroup
     };
+}
+
+// "✅ In Kavià group" / "❌ NOT in Kavià group" / "⚠️ group not checked" for a record with a username
+function groupStatusText(record) {
+    if (!record.robloxUsername) return '';
+    if (record.robloxInGroup === true) return '✅ In Kavià group';
+    if (record.robloxInGroup === false) return '❌ NOT in Kavià group';
+    return '⚠️ Group not checked (Roblox unavailable)';
 }
 
 // ── Build review embed for one member ──
@@ -252,7 +477,7 @@ function buildReviewEmbed(record, index, total) {
 
     embed.addFields({
         name: '🎮 Roblox Username',
-        value: record.robloxUsername || '*(not yet provided)*',
+        value: record.robloxUsername ? `${record.robloxUsername}\n${groupStatusText(record)}` : '*(not yet provided)*',
         inline: true
     });
 
@@ -370,12 +595,13 @@ module.exports = {
                 embeds: [buildReviewEmbed(record, i, records.length)],
                 components: [buildReviewButtons(record.userId, record.robloxUsername)]
             });
-            if (!record.robloxUsername) {
+            // Ask anyone with no username, or whose saved account isn't in the Kavià group
+            if (!record.robloxUsername || record.robloxInGroup === false) {
                 const sent = await sendRobloxRequest(client, record.userId, reviewChannel.id, reviewMsg.id);
                 if (sent) {
                     autoAsked++;
                     // Switch the card's button to "Awaiting Username" so nobody sends a second DM by accident
-                    await reviewMsg.edit({ components: [buildReviewButtons(record.userId, null)] }).catch(() => {});
+                    await reviewMsg.edit({ components: [buildReviewButtons(record.userId, record.robloxInGroup === false ? null : record.robloxUsername)] }).catch(() => {});
                 } else {
                     couldNotDm.push(`<@${record.userId}>`);
                 }
@@ -424,6 +650,36 @@ module.exports = {
                 )
             );
             await interaction.showModal(modal);
+            return;
+        }
+
+        // ── 2-week reminder: "✅ Mark as Paid" for that one member ──
+        if (id.startsWith('pay_followup_paid_')) {
+            await interaction.deferUpdate();
+            const f = await PayFollowUp.findById(id.replace('pay_followup_paid_', '')).catch(() => null);
+            if (!f) {
+                return interaction.followUp({ content: '❌ Couldn\'t find this reminder.', ephemeral: true });
+            }
+            try {
+                const user = await client.users.fetch(f.memberId);
+                await user.send({
+                    embeds: [new EmbedBuilder()
+                        .setTitle('✅ You\'ve Been Paid! — Kavià Café PR Team')
+                        .setDescription(`Hi <@${f.memberId}>! Your scheduled payment of **${f.amount ?? '?'} R$** has been sent. 💜`)
+                        .setColor(0x2ECC71)
+                        .setFooter({ text: 'Kavià Café — Public Relations Department' })
+                        .setTimestamp()]
+                });
+            } catch { /* DMs closed */ }
+            await interaction.message.edit({
+                components: [new ActionRowBuilder().addComponents(
+                    new ButtonBuilder()
+                        .setCustomId(`pay_followup_done_${f._id}`)
+                        .setLabel(`✅ Paid by ${interaction.user.username}`)
+                        .setStyle(ButtonStyle.Success)
+                        .setDisabled(true)
+                )]
+            }).catch(() => {});
             return;
         }
 
@@ -542,6 +798,21 @@ module.exports = {
             let dmFailed = 0;
             const logLines = [];
 
+            // Re-check Kavià group membership right now, in case anyone left since entering their username
+            for (const record of records) {
+                if (!record.robloxUsername) continue;
+                if (record.robloxUserId) {
+                    record.robloxInGroup = await checkKaviaGroup(record.robloxUserId);
+                } else {
+                    const result = await lookupRobloxUser(record.robloxUsername);
+                    record.robloxUserId = result.userId;
+                    record.robloxInGroup = result.status === 'ok' ? true : result.status === 'not_in_group' ? false : null;
+                }
+            }
+            await saveSession();
+            const notInGroupCount = records.filter(r => r.robloxUsername && r.robloxInGroup === false).length;
+            const noUsernameCount = records.filter(r => !r.robloxUsername).length;
+
             for (const record of records) {
                 const deductionLines = record.deductions.length
                     ? record.deductions.map(d => `• ${d.label}: −${d.amount} R$`).join('\n')
@@ -559,7 +830,15 @@ module.exports = {
                         { name: '💵 Base Pay', value: `${record.base} R$`, inline: true },
                         { name: '📉 Deductions', value: deductionLines, inline: false },
                         { name: '✅ Final Pay', value: `**${record.finalPay} R$**`, inline: false },
-                        { name: '🎮 Roblox Username', value: record.robloxUsername || '*(not provided — contact leadership)*', inline: true }
+                        {
+                            name: '🎮 Roblox Username',
+                            value: !record.robloxUsername
+                                ? '*(not provided — contact leadership)*'
+                                : record.robloxInGroup === false
+                                    ? `${record.robloxUsername}\n❌ This account isn't in the Kavià Café group — join here so you can be paid: ${KAVIA_GROUP_LINK}`
+                                    : record.robloxUsername,
+                            inline: false
+                        }
                     )
                     .setDescription(
                         `Hi <@${record.userId}>! Here is your pay breakdown for this month.${manualNote}\n\n` +
@@ -578,7 +857,9 @@ module.exports = {
 
                 const overrideTag = record.overrideBy ? ` [⚠️ Manual Override by ${record.overrideBy}: ${record.overrideReason}]` : '';
                 const loaTag = record.isLOA ? ' [🏖️ LOA — 0 Pay]' : '';
-                const robloxTag = record.robloxUsername ? ` | 🎮 ${record.robloxUsername}` : ' | 🎮 *(no username)*';
+                const robloxTag = record.robloxUsername
+                    ? ` | 🎮 ${record.robloxUsername} — ${groupStatusText(record)}`
+                    : ' | 🎮 *(no username)*';
                 logLines.push(`• **${record.displayName}** (${record.role}): **${record.finalPay} R$**${loaTag}${overrideTag}${robloxTag}`);
             }
 
@@ -592,11 +873,13 @@ module.exports = {
                     .addFields(
                         { name: '✅ DMs Sent', value: `${dmSuccess}`, inline: true },
                         { name: '❌ DMs Failed', value: `${dmFailed}`, inline: true },
-                        { name: 'Initiated By', value: paySessionInitiator || 'Unknown', inline: true }
+                        { name: 'Initiated By', value: paySessionInitiator || 'Unknown', inline: true },
+                        { name: '❌ Not in Kavià Group', value: `${notInGroupCount}`, inline: true },
+                        { name: '🎮 No Username', value: `${noUsernameCount}`, inline: true }
                     )
                     .setFooter({ text: 'Kavià Café — Pay System' })
                     .setTimestamp();
-                await overseer.send({ embeds: [overseerEmbed] });
+                await overseer.send({ embeds: [overseerEmbed], components: buildFollowUpRows(records) });
             } catch (e) {
                 console.error('Failed to DM overseer:', e);
             }
@@ -615,12 +898,15 @@ module.exports = {
                         )
                         .setFooter({ text: `Finalized by ${interaction.user.tag}` })
                         .setTimestamp()],
-                    components: [new ActionRowBuilder().addComponents(
-                        new ButtonBuilder()
-                            .setCustomId('pay_mark_paid')
-                            .setLabel('📨 Mark as Paid')
-                            .setStyle(ButtonStyle.Success)
-                    )]
+                    components: [
+                        new ActionRowBuilder().addComponents(
+                            new ButtonBuilder()
+                                .setCustomId('pay_mark_paid')
+                                .setLabel('📨 Mark as Paid')
+                                .setStyle(ButtonStyle.Success)
+                        ),
+                        ...buildFollowUpRows(records)
+                    ]
                 });
             }
 
@@ -636,7 +922,8 @@ module.exports = {
 
             // Confirm first
             await interaction.reply({
-                content: `Are you sure you want to DM all **${Object.keys(paySession).length}** members that they have been paid?`,
+                content: `Are you sure you want to DM all **${Object.keys(paySession).length}** members that they have been paid?\n` +
+                    `*(Anyone marked ⏳ not in the group long enough gets their scheduled date instead.)*`,
                 components: [new ActionRowBuilder().addComponents(
                     new ButtonBuilder()
                         .setCustomId('pay_mark_paid_confirm')
@@ -659,7 +946,33 @@ module.exports = {
             await interaction.deferUpdate();
             const records = Object.values(paySession);
 
+            // Members waiting out the 14-day group rule get told their date instead of "you've been paid"
+            const waiting = await PayFollowUp.find({
+                kind: 'group_wait', done: false, memberId: { $in: records.map(r => r.userId) }
+            }).lean().catch(() => []);
+            const waitingByMember = new Map(waiting.map(w => [w.memberId, w]));
+
             for (const record of records) {
+                const wait = waitingByMember.get(record.userId);
+                if (wait) {
+                    try {
+                        const user = await client.users.fetch(record.userId);
+                        await user.send({
+                            embeds: [new EmbedBuilder()
+                                .setTitle('⏳ Payment Scheduled — Kavià Café PR Team')
+                                .setDescription(
+                                    `Hi <@${record.userId}>! Everyone else has been paid for this month.\n\n` +
+                                    `Roblox only allows group payouts to members who've been in the group for **14 days**, ` +
+                                    `so your **${record.finalPay} R$** is scheduled for **<t:${Math.floor(new Date(wait.dueAt).getTime() / 1000)}:D>**. 💜`
+                                )
+                                .setColor(0xF1C40F)
+                                .setFooter({ text: 'Kavià Café — Public Relations Department' })
+                                .setTimestamp()]
+                        });
+                    } catch { /* silent */ }
+                    continue;
+                }
+
                 const deductionLines = record.deductions.length
                     ? record.deductions.map(d => `• ${d.label}: −${d.amount} R$`).join('\n')
                     : 'No deductions — full base pay!';
@@ -719,6 +1032,84 @@ module.exports = {
     // ── Deduction template select menu ──
     async handleSelectMenu(interaction, client) {
         const id = interaction.customId;
+
+        // ── ⏳ Not in group long enough → remind whoever picked it in 2 weeks ──
+        if (id === 'pay_wait_select') {
+            await interaction.deferReply({ ephemeral: true });
+            const dueAt = new Date(Date.now() + GROUP_WAIT_MS);
+            const dueTs = Math.floor(dueAt.getTime() / 1000);
+            const lines = [];
+
+            for (const value of interaction.values) {
+                const [memberId, amountStr] = value.split('|');
+                const amount = Number(amountStr);
+
+                // Picking the same member again restarts their 2 weeks from now
+                await PayFollowUp.findOneAndUpdate(
+                    { kind: 'group_wait', memberId, done: false },
+                    { requesterId: interaction.user.id, amount, dueAt, createdAt: new Date() },
+                    { upsert: true }
+                ).catch(err => console.error('[pay] Failed to save 2-week reminder:', err));
+
+                // Let the member know when to expect it
+                try {
+                    const user = await client.users.fetch(memberId);
+                    await user.send({
+                        embeds: [new EmbedBuilder()
+                            .setTitle('⏳ Payment Scheduled — Kavià Café PR Team')
+                            .setDescription(
+                                `Hi <@${memberId}>! Roblox only allows group payouts to members who've been in the group for **14 days**.\n\n` +
+                                `Your **${amount} R$** is scheduled for **<t:${dueTs}:D>**. Please stay in the Kavià Café group until then. 💜`
+                            )
+                            .setColor(0xF1C40F)
+                            .setFooter({ text: 'Kavià Café — Public Relations Department' })
+                            .setTimestamp()]
+                    });
+                } catch { /* DMs closed — reminder still set */ }
+
+                lines.push(`• <@${memberId}> — ${amount} R$`);
+            }
+
+            await interaction.editReply(`⏳ Got it — I'll DM you on **<t:${dueTs}:F>** to pay:\n${lines.join('\n')}`);
+            return;
+        }
+
+        // ── 🎮 Request Roblox username again ──
+        if (id === 'pay_rerequest_select') {
+            await interaction.deferReply({ ephemeral: true });
+            await loadSession();
+            const sentTo = [];
+            const failed = [];
+
+            for (const value of interaction.values) {
+                const [memberId] = value.split('|');
+
+                // Update their review card when they answer, if this month's review is still open
+                let channelId = null, messageId = null;
+                if (paySession?.[memberId]) {
+                    const card = await findReviewCard(client, memberId);
+                    if (card) { channelId = card.channel.id; messageId = card.id; }
+                }
+
+                const sent = await sendRobloxRequest(client, memberId, channelId, messageId);
+                if (!sent) { failed.push(`<@${memberId}>`); continue; }
+
+                // Remember to tell whoever asked once they answer (saved, so it survives restarts)
+                await PayFollowUp.findOneAndUpdate(
+                    { kind: 'username', memberId, requesterId: interaction.user.id, done: false },
+                    { createdAt: new Date() },
+                    { upsert: true }
+                ).catch(() => {});
+                sentTo.push(`<@${memberId}>`);
+            }
+            if (paySession) await saveSession();
+
+            await interaction.editReply(
+                (sentTo.length ? `🎮 Asked for their Roblox username again: ${sentTo.join(', ')}\nI'll DM you when they answer.` : '') +
+                (failed.length ? `\n⚠️ Couldn't DM (DMs closed): ${failed.join(', ')}` : '')
+            );
+            return;
+        }
 
         if (id.startsWith('pay_deduction_pick_')) {
             const userId = id.replace('pay_deduction_pick_', '');
@@ -807,29 +1198,28 @@ module.exports = {
         }
     },
 
+    // ── Called once from index.js when the bot starts: sends due 2-week pay reminders ──
+    startFollowUpLoop(client) {
+        runFollowUps(client).catch(err => console.error('[pay] Follow-up check failed:', err));
+        setInterval(() => {
+            runFollowUps(client).catch(err => console.error('[pay] Follow-up check failed:', err));
+        }, FOLLOWUP_CHECK_MS);
+        console.log('✅ Pay follow-up reminders running');
+    },
+
     // ── Called from index.js messageCreate for DM replies to Roblox username requests ──
     async handleDM(message, client) {
         await loadSession();
         const userId = message.author.id;
-        if (!pendingRobloxRequests.has(userId)) return; // not waiting on this user
-        if (!paySession?.[userId]) {
-            pendingRobloxRequests.delete(userId);
-            await saveSession();
-            return;
-        }
+        if (!(await isAwaitingUsername(userId))) return; // not waiting on this user
 
-        const robloxUsername = message.content.trim().replace(/^@/, '');
-        if (!isValidRobloxUsername(robloxUsername)) {
+        const outcome = await acceptRobloxUsername(userId, message.content, client);
+        if (!outcome.ok) {
             // Tell them instead of silently ignoring the reply
-            await message.reply(
-                `❌ That doesn't look like a Roblox username. Usernames are 3–20 letters, numbers or underscores, with no spaces.\n` +
-                `Reply again with just your username, or press **🎮 Enter Roblox Username** on the message above.`
-            ).catch(() => {});
+            await message.reply(`${outcome.text}\nReply again with just your username, or press **🎮 Enter Roblox Username** on the message above.`).catch(() => {});
             return;
         }
-
-        await saveRobloxUsername(userId, robloxUsername, client);
-        await message.reply({ embeds: [usernameSavedEmbed(robloxUsername)] }).catch(() => {});
+        await message.reply({ embeds: [usernameSavedEmbed(outcome.name)] }).catch(() => {});
     },
 
     async handleModal(interaction, client) {
@@ -839,19 +1229,13 @@ module.exports = {
         if (id.startsWith('pay_roblox_modal_')) {
             const userId = id.replace('pay_roblox_modal_', '');
             await interaction.deferReply();
-            await loadSession();
 
-            if (!paySession?.[userId]) {
-                return interaction.editReply('❌ This pay request is no longer active. Please message PR Leadership with your Roblox username.');
+            // Checks the account exists and is in the Kavià group before saving (button stays active to retry)
+            const outcome = await acceptRobloxUsername(userId, interaction.fields.getTextInputValue('roblox_username'), client);
+            if (!outcome.ok) {
+                return interaction.editReply(`${outcome.text}\nPress **🎮 Enter Roblox Username** again when you're ready.`);
             }
-
-            const robloxUsername = interaction.fields.getTextInputValue('roblox_username').trim().replace(/^@/, '');
-            if (!isValidRobloxUsername(robloxUsername)) {
-                return interaction.editReply('❌ That doesn\'t look like a Roblox username (3–20 letters, numbers or underscores, no spaces). Press the button again to retry.');
-            }
-
-            await saveRobloxUsername(userId, robloxUsername, client);
-            await interaction.editReply({ embeds: [usernameSavedEmbed(robloxUsername)] });
+            await interaction.editReply({ embeds: [usernameSavedEmbed(outcome.name)] });
 
             // Mark the DM button as done
             await interaction.message?.edit({ components: [buildRobloxEntryRow(userId, '✅ Username Saved')] }).catch(() => {});

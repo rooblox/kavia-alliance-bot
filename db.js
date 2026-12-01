@@ -181,10 +181,24 @@ const paySessionSchema = new mongoose.Schema({
 const staffRobloxUsernameSchema = new mongoose.Schema({
     userId:         { type: String, required: true, unique: true },
     robloxUsername: { type: String, required: true },
+    robloxUserId:   { type: Number, default: null },
     updatedAt:      { type: Date, default: Date.now }
 });
 
-const Alliance            = mongoose.models.Alliance          || mongoose.model('Alliance', allianceSchema);
+// Pay follow-ups that must survive restarts:
+//   kind 'group_wait' — member hasn't been in the Roblox group 14 days; remind the requester at dueAt
+//   kind 'username'   — Roblox username re-requested; DM the requester when the member answers
+const payFollowUpSchema = new mongoose.Schema({
+    kind:        { type: String, enum: ['group_wait', 'username'], required: true },
+    memberId:    { type: String, required: true },
+    requesterId: { type: String, required: true },
+    amount:      { type: Number, default: null },
+    dueAt:       { type: Date, default: null },
+    done:        { type: Boolean, default: false },
+    createdAt:   { type: Date, default: Date.now }
+});
+
+const Alliance            = mongoose.models.Alliance         || mongoose.model('Alliance', allianceSchema);
 const AllianceListMessage = mongoose.models.AllianceListMessage || mongoose.model('AllianceListMessage', allianceListMessageSchema);
 const DisciplinePending   = mongoose.models.DisciplinePending   || mongoose.model('DisciplinePending', disciplinePendingSchema);
 const StrikePending       = mongoose.models.StrikePending       || mongoose.model('StrikePending', strikePendingSchema);
@@ -198,6 +212,7 @@ const ReminderState          = mongoose.models.ReminderState          || mongoos
 const RobloxGroupBlacklist   = mongoose.models.RobloxGroupBlacklist   || mongoose.model('RobloxGroupBlacklist', robloxGroupBlacklistSchema);
 const PaySession             = mongoose.models.PaySession             || mongoose.model('PaySession', paySessionSchema);
 const StaffRobloxUsername    = mongoose.models.StaffRobloxUsername    || mongoose.model('StaffRobloxUsername', staffRobloxUsernameSchema);
+const PayFollowUp            = mongoose.models.PayFollowUp            || mongoose.model('PayFollowUp', payFollowUpSchema);
 
 module.exports = {
     connectDB,
@@ -214,5 +229,6 @@ module.exports = {
     ReminderState,
     RobloxGroupBlacklist,
     PaySession,
-    StaffRobloxUsername
+    StaffRobloxUsername,
+    PayFollowUp
 };

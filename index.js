@@ -735,6 +735,7 @@ client.once('ready', async () => {
     startBannerDailyRefresh(client);
     startVerificationReminderLoop(client);
     startBlacklistWatchLoop(client);
+    client.commands.get('pay-calculate')?.startFollowUpLoop?.(client); // 2-week "not in group long enough" reminders
 
     // ── Ensure team log channels exist ──
     try {
@@ -1340,7 +1341,9 @@ client.on('interactionCreate', async (interaction) => {
         return;
     }
 
-    if (interaction.customId.startsWith('pay_deduction_pick_')) {
+    if (interaction.customId.startsWith('pay_deduction_pick_') ||
+        interaction.customId === 'pay_wait_select' ||
+        interaction.customId === 'pay_rerequest_select') {
         const payCalc = client.commands.get('pay-calculate');
         if (payCalc) await payCalc.handleSelectMenu(interaction, client);
         return;
@@ -2391,6 +2394,7 @@ client.on('interactionCreate', async (interaction) => {
         interaction.customId.startsWith('pay_loa_') ||
         interaction.customId.startsWith('pay_deduction_') ||
         interaction.customId.startsWith('pay_roblox_') ||
+        interaction.customId.startsWith('pay_followup_paid_') ||
         interaction.customId === 'pay_finalize' ||
         interaction.customId === 'pay_mark_paid' ||
         interaction.customId === 'pay_mark_paid_confirm' ||
