@@ -239,7 +239,7 @@ async function acceptRobloxUsername(userId, raw, client) {
         await f.save().catch(() => {});
     }
 
-    return { ok: true, name: result.name };
+    return { ok: true, name: result.name, inGroup };
 }
 
 // Dropdowns on the Finalize summary: pick members who need a 2-week wait, or a username re-request.
@@ -337,10 +337,13 @@ async function runFollowUps(client) {
     }
 }
 
-function usernameSavedEmbed(robloxUsername) {
+function usernameSavedEmbed(robloxUsername, inGroup = null) {
+    const groupLine = inGroup === true
+        ? '\n\n✅ Verified: you\'re in the **Kavià Café** Roblox group.'
+        : '\n\n⚠️ Roblox was unavailable, so your group membership couldn\'t be checked yet — leadership will confirm it before paying.';
     return new EmbedBuilder()
         .setTitle('✅ Roblox Username Saved!')
-        .setDescription(`Got it! Your Roblox username **${robloxUsername}** has been saved for this month's payment. 💜`)
+        .setDescription(`Got it! Your Roblox username **${robloxUsername}** has been saved for this month's payment. 💜${groupLine}`)
         .setColor(0x2ECC71)
         .setFooter({ text: 'Kavià Café — Public Relations Department' })
         .setTimestamp();
@@ -1219,7 +1222,7 @@ module.exports = {
             await message.reply(`${outcome.text}\nReply again with just your username, or press **🎮 Enter Roblox Username** on the message above.`).catch(() => {});
             return;
         }
-        await message.reply({ embeds: [usernameSavedEmbed(outcome.name)] }).catch(() => {});
+        await message.reply({ embeds: [usernameSavedEmbed(outcome.name, outcome.inGroup)] }).catch(() => {});
     },
 
     async handleModal(interaction, client) {
@@ -1235,7 +1238,7 @@ module.exports = {
             if (!outcome.ok) {
                 return interaction.editReply(`${outcome.text}\nPress **🎮 Enter Roblox Username** again when you're ready.`);
             }
-            await interaction.editReply({ embeds: [usernameSavedEmbed(outcome.name)] });
+            await interaction.editReply({ embeds: [usernameSavedEmbed(outcome.name, outcome.inGroup)] });
 
             // Mark the DM button as done
             await interaction.message?.edit({ components: [buildRobloxEntryRow(userId, '✅ Username Saved')] }).catch(() => {});
