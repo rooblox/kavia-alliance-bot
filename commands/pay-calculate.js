@@ -4,7 +4,7 @@ const {
     TextInputBuilder, TextInputStyle, StringSelectMenuBuilder,
     StringSelectMenuOptionBuilder
 } = require('discord.js');
-const { QotdSchedule } = require('../db');
+const { QotdSchedule, PaySession } = require('../db');
 
 // ── Constants ──
 const PR_MEMBER_ROLE_ID     = '1417981534421520515';
@@ -22,13 +22,95 @@ const BASE_PAY = {
 const DEDUCTION_QOTD_MISSED  = 5;
 const DEDUCTION_QUOTA_MISSED = 10;
 
-// ── In-memory pay session ──
+// ── Pay session (kept in memory and saved to MongoDB so restarts don't wipe it) ──
 // paySession = { memberId: { base, deductions: [{label, amount}], finalPay, isLOA, overrideBy, overrideReason, role, robloxUsername } }
 let paySession = null;
 let paySessionInitiator = null;
 
 // Pending Roblox username DM requests: Map<userId, { reviewChannelId, reviewMessageId }>
 const pendingRobloxRequests = new Map();
+
+let sessionLoaded = false;
+
+// Load the saved session from MongoDB the first time it's needed after a restart
+async function loadSession() {
+    if (sessionLoaded) return;
+    sessionLoaded = true;
+    const doc = await PaySession.findOne({ key: 'current' }).lean().catch(() => null);
+    if (!doc) return;
+    paySession = doc.records && Object.keys(doc.records).length ? doc.records : null;
+    paySessionInitiator = doc.initiator || null;
+    pendingRobloxRequests.clear();
+    for (const [userId, req] of Object.entries(doc.pending || {})) pendingRobloxRequests.set(userId, req);
+    if (paySession) console.log(`[pay] Restored pay session (${Object.keys(paySession).length} members, ${pendingRobloxRequests.size} pending username request(s))`);
+}
+
+// Save the current session to MongoDB (or delete it once the session is cleared)
+async function saveSession() {
+    if (!paySession) {
+        await PaySession.deleteOne({ key: 'current' }).catch(() => {});
+        return;
+    }
+    await PaySession.findOneAndUpdate(
+        { key: 'current' },
+        {
+            initiator: paySessionInitiator,
+            records: paySession,
+            pending: Object.fromEntries(pendingRobloxRequests),
+            updatedAt: new Date()
+        },
+        { upsert: true }
+    ).catch(err => console.error('[pay] Failed to save pay session:', err));
+}
+
+// Roblox usernames: 3–20 characters, letters/numbers/one underscore style
+function isValidRobloxUsername(name) {
+    return /^[A-Za-z0-9_]{3,20}$/.test(name);
+}
+
+// Button the member presses in their DM to enter their username (works even after a bot restart)
+function buildRobloxEntryRow(userId, disabledLabel = null) {
+    return new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`pay_roblox_enter_${userId}`)
+            .setLabel(disabledLabel || '🎮 Enter Roblox Username')
+            .setStyle(disabledLabel ? ButtonStyle.Success : ButtonStyle.Primary)
+            .setDisabled(!!disabledLabel)
+    );
+}
+
+// Save a member's Roblox username and update their review card
+async function saveRobloxUsername(userId, robloxUsername, client) {
+    paySession[userId].robloxUsername = robloxUsername;
+    const request = pendingRobloxRequests.get(userId);
+    pendingRobloxRequests.delete(userId);
+    await saveSession();
+
+    if (!request) return;
+    try {
+        const reviewChannel = await client.channels.fetch(request.reviewChannelId).catch(() => null);
+        if (!reviewChannel) return;
+        const reviewMessage = await reviewChannel.messages.fetch(request.reviewMessageId).catch(() => null);
+        if (!reviewMessage) return;
+        const records = Object.values(paySession);
+        const idx = records.findIndex(r => r.userId === userId);
+        await reviewMessage.edit({
+            embeds: [buildReviewEmbed(paySession[userId], idx, records.length)],
+            components: [buildReviewButtons(userId, robloxUsername)]
+        });
+    } catch (err) {
+        console.error('Failed to update review embed with Roblox username:', err);
+    }
+}
+
+function usernameSavedEmbed(robloxUsername) {
+    return new EmbedBuilder()
+        .setTitle('✅ Roblox Username Saved!')
+        .setDescription(`Got it! Your Roblox username **${robloxUsername}** has been saved for this month's payment. 💜`)
+        .setColor(0x2ECC71)
+        .setFooter({ text: 'Kavià Café — Public Relations Department' })
+        .setTimestamp();
+}
 
 // ── QOTD miss counter: scans last 4 weeks of QotdSchedule for a userId ──
 async function countMissedQotd(userId) {
@@ -205,6 +287,9 @@ module.exports = {
             const record = await buildMemberRecord(member, guild);
             paySession[member.id] = record;
         }
+        pendingRobloxRequests.clear();
+        sessionLoaded = true;
+        await saveSession();
 
         const records = Object.values(paySession);
         const reviewChannel = await client.channels.fetch(REVIEW_LOG_CHANNEL_ID).catch(() => null);
@@ -256,6 +341,35 @@ module.exports = {
     async handleButton(interaction, client) {
         const id = interaction.customId;
 
+        // ── Member pressed "Enter Roblox Username" in their DM → show a form ──
+        // (Opening the form right away avoids Discord's 3-second timeout; no DB lookup first.)
+        if (id.startsWith('pay_roblox_enter_')) {
+            const userId = id.replace('pay_roblox_enter_', '');
+            if (interaction.user.id !== userId) {
+                return interaction.reply({ content: '❌ This button is for someone else.', ephemeral: true });
+            }
+            const modal = new ModalBuilder()
+                .setCustomId(`pay_roblox_modal_${userId}`)
+                .setTitle('🎮 Your Roblox Username');
+            modal.addComponents(
+                new ActionRowBuilder().addComponents(
+                    new TextInputBuilder()
+                        .setCustomId('roblox_username')
+                        .setLabel('Roblox username (not display name)')
+                        .setStyle(TextInputStyle.Short)
+                        .setPlaceholder('e.g. Connor_iRBLX')
+                        .setMinLength(3)
+                        .setMaxLength(20)
+                        .setRequired(true)
+                )
+            );
+            await interaction.showModal(modal);
+            return;
+        }
+
+        // Modals must open instantly, so only load the session for buttons that don't open one
+        if (!id.startsWith('pay_override_')) await loadSession();
+
         // ── Override Pay ──
         if (id.startsWith('pay_override_')) {
             const userId = id.replace('pay_override_', '');
@@ -295,6 +409,7 @@ module.exports = {
             paySession[userId].finalPay = 0;
             paySession[userId].overrideBy = interaction.user.tag;
             paySession[userId].overrideReason = 'LOA longer than 2 weeks — payment withheld';
+            await saveSession();
 
             const records = Object.values(paySession);
             const idx = records.findIndex(r => r.userId === userId);
@@ -311,6 +426,7 @@ module.exports = {
             if (!paySession?.[userId]) {
                 return interaction.reply({ content: '❌ Session expired. Run `/pay-calculate` again.', ephemeral: true });
             }
+            await interaction.deferReply({ ephemeral: true });
 
             try {
                 const user = await client.users.fetch(userId);
@@ -320,29 +436,26 @@ module.exports = {
                         .setDescription(
                             `Hey <@${userId}>! 👋\n\n` +
                             `PR Leadership is processing your monthly pay and needs your **Roblox username** so payment can be sent to the right account.\n\n` +
-                            `Please **reply to this DM** with your Roblox username and nothing else.\n\n` +
+                            `Press **🎮 Enter Roblox Username** below and type it in. There's no time limit.\n` +
+                            `*(You can also just reply to this DM with your username.)*\n\n` +
                             `*Example:* \`Connor_iRBLX\``
                         )
                         .setColor(0x9B59B6)
                         .setFooter({ text: 'Kavià Café — Public Relations Department' })
-                        .setTimestamp()]
+                        .setTimestamp()],
+                    components: [buildRobloxEntryRow(userId)]
                 });
 
-                // Store the request so we can capture their DM reply
+                // Store the request so we can capture their answer (saved, so it survives restarts)
                 pendingRobloxRequests.set(userId, {
                     reviewChannelId: interaction.channel.id,
                     reviewMessageId: interaction.message.id
                 });
+                await saveSession();
 
-                await interaction.reply({
-                    content: `✅ DM sent to <@${userId}>! They'll be prompted to reply with their Roblox username. The review card will update automatically once they respond.`,
-                    ephemeral: true
-                });
+                await interaction.editReply(`✅ DM sent to <@${userId}>! They can press a button to enter their Roblox username. The review card will update automatically once they do.`);
             } catch (err) {
-                await interaction.reply({
-                    content: `❌ Couldn't DM <@${userId}> — they may have DMs disabled. You can ask them directly.`,
-                    ephemeral: true
-                });
+                await interaction.editReply(`❌ Couldn't DM <@${userId}> — they may have DMs disabled. You can ask them directly.`);
             }
             return;
         }
@@ -553,6 +666,8 @@ module.exports = {
             // Clear session
             paySession = null;
             paySessionInitiator = null;
+            pendingRobloxRequests.clear();
+            await saveSession();
             return;
         }
 
@@ -568,7 +683,9 @@ module.exports = {
 
         if (id.startsWith('pay_deduction_pick_')) {
             const userId = id.replace('pay_deduction_pick_', '');
-            if (!paySession?.[userId]) {
+            // The "Custom" option opens a form, which must happen instantly — skip the DB load for it
+            if (interaction.values[0] !== '__custom__') await loadSession();
+            if (interaction.values[0] !== '__custom__' && !paySession?.[userId]) {
                 return interaction.update({ content: '❌ Session expired.', components: [] });
             }
 
@@ -616,6 +733,7 @@ module.exports = {
                 paySession[userId].overrideBy = interaction.user.tag;
                 paySession[userId].overrideReason = `Deduction added: ${label}`;
             }
+            await saveSession();
 
             // Update the review embed — find it in the channel
             const records = Object.values(paySession);
@@ -652,52 +770,56 @@ module.exports = {
 
     // ── Called from index.js messageCreate for DM replies to Roblox username requests ──
     async handleDM(message, client) {
+        await loadSession();
         const userId = message.author.id;
         if (!pendingRobloxRequests.has(userId)) return; // not waiting on this user
         if (!paySession?.[userId]) {
             pendingRobloxRequests.delete(userId);
+            await saveSession();
             return;
         }
 
-        const robloxUsername = message.content.trim();
-        if (!robloxUsername || robloxUsername.length > 50 || robloxUsername.includes('\n')) return;
-
-        // Save it
-        paySession[userId].robloxUsername = robloxUsername;
-        const request = pendingRobloxRequests.get(userId);
-        pendingRobloxRequests.delete(userId);
-
-        // Confirm to the member
-        await message.reply({
-            embeds: [new EmbedBuilder()
-                .setTitle('✅ Roblox Username Saved!')
-                .setDescription(`Got it! Your Roblox username **${robloxUsername}** has been saved for this month's payment. 💜`)
-                .setColor(0x2ECC71)
-                .setFooter({ text: 'Kavià Café — Public Relations Department' })
-                .setTimestamp()]
-        }).catch(() => {});
-
-        // Update the review embed in the log channel
-        try {
-            const reviewChannel = await client.channels.fetch(request.reviewChannelId).catch(() => null);
-            if (reviewChannel) {
-                const reviewMessage = await reviewChannel.messages.fetch(request.reviewMessageId).catch(() => null);
-                if (reviewMessage) {
-                    const records = Object.values(paySession);
-                    const idx = records.findIndex(r => r.userId === userId);
-                    await reviewMessage.edit({
-                        embeds: [buildReviewEmbed(paySession[userId], idx, records.length)],
-                        components: [buildReviewButtons(userId, robloxUsername)]
-                    });
-                }
-            }
-        } catch (err) {
-            console.error('Failed to update review embed with Roblox username:', err);
+        const robloxUsername = message.content.trim().replace(/^@/, '');
+        if (!isValidRobloxUsername(robloxUsername)) {
+            // Tell them instead of silently ignoring the reply
+            await message.reply(
+                `❌ That doesn't look like a Roblox username. Usernames are 3–20 letters, numbers or underscores, with no spaces.\n` +
+                `Reply again with just your username, or press **🎮 Enter Roblox Username** on the message above.`
+            ).catch(() => {});
+            return;
         }
+
+        await saveRobloxUsername(userId, robloxUsername, client);
+        await message.reply({ embeds: [usernameSavedEmbed(robloxUsername)] }).catch(() => {});
     },
 
     async handleModal(interaction, client) {
         const id = interaction.customId;
+
+        // ── Member submitted their Roblox username from the DM form ──
+        if (id.startsWith('pay_roblox_modal_')) {
+            const userId = id.replace('pay_roblox_modal_', '');
+            await interaction.deferReply();
+            await loadSession();
+
+            if (!paySession?.[userId]) {
+                return interaction.editReply('❌ This pay request is no longer active. Please message PR Leadership with your Roblox username.');
+            }
+
+            const robloxUsername = interaction.fields.getTextInputValue('roblox_username').trim().replace(/^@/, '');
+            if (!isValidRobloxUsername(robloxUsername)) {
+                return interaction.editReply('❌ That doesn\'t look like a Roblox username (3–20 letters, numbers or underscores, no spaces). Press the button again to retry.');
+            }
+
+            await saveRobloxUsername(userId, robloxUsername, client);
+            await interaction.editReply({ embeds: [usernameSavedEmbed(robloxUsername)] });
+
+            // Mark the DM button as done
+            await interaction.message?.edit({ components: [buildRobloxEntryRow(userId, '✅ Username Saved')] }).catch(() => {});
+            return;
+        }
+
+        await loadSession();
 
         // ── Override modal ──
         if (id.startsWith('pay_override_modal_')) {
@@ -718,6 +840,7 @@ module.exports = {
             paySession[userId].overrideBy = interaction.user.tag;
             paySession[userId].overrideReason = reason;
             paySession[userId].isLOA = false;
+            await saveSession();
 
             const records = Object.values(paySession);
             const idx = records.findIndex(r => r.userId === userId);
@@ -749,6 +872,7 @@ module.exports = {
                 paySession[userId].overrideBy = interaction.user.tag;
                 paySession[userId].overrideReason = `Manual deduction added: ${label}`;
             }
+            await saveSession();
 
             const records = Object.values(paySession);
             const idx = records.findIndex(r => r.userId === userId);

@@ -168,7 +168,16 @@ const robloxGroupBlacklistSchema = new mongoose.Schema({
     watchedUsers: [{ type: String }]
 });
 
-const Alliance            = mongoose.models.Alliance            || mongoose.model('Alliance', allianceSchema);
+// The current /pay-calculate session — kept in MongoDB so a bot restart doesn't wipe it
+const paySessionSchema = new mongoose.Schema({
+    key:       { type: String, required: true, unique: true }, // always 'current'
+    initiator: { type: String, default: null },
+    records:   { type: Object, default: {} },  // userId → pay record
+    pending:   { type: Object, default: {} },  // userId → { reviewChannelId, reviewMessageId } (Roblox username requests)
+    updatedAt: { type: Date, default: Date.now }
+}, { minimize: false });
+
+const Alliance            = mongoose.models.Alliance           || mongoose.model('Alliance', allianceSchema);
 const AllianceListMessage = mongoose.models.AllianceListMessage || mongoose.model('AllianceListMessage', allianceListMessageSchema);
 const DisciplinePending   = mongoose.models.DisciplinePending   || mongoose.model('DisciplinePending', disciplinePendingSchema);
 const StrikePending       = mongoose.models.StrikePending       || mongoose.model('StrikePending', strikePendingSchema);
@@ -180,6 +189,7 @@ const TopostSession       = mongoose.models.TopostSession       || mongoose.mode
 const TrainingInvite      = mongoose.models.TrainingInvite      || mongoose.model('TrainingInvite', trainingInviteSchema);
 const ReminderState          = mongoose.models.ReminderState          || mongoose.model('ReminderState', reminderStateSchema);
 const RobloxGroupBlacklist   = mongoose.models.RobloxGroupBlacklist   || mongoose.model('RobloxGroupBlacklist', robloxGroupBlacklistSchema);
+const PaySession             = mongoose.models.PaySession             || mongoose.model('PaySession', paySessionSchema);
 
 module.exports = {
     connectDB,
@@ -194,5 +204,6 @@ module.exports = {
     TopostSession,
     TrainingInvite,
     ReminderState,
-    RobloxGroupBlacklist
+    RobloxGroupBlacklist,
+    PaySession
 };

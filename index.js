@@ -1,6 +1,6 @@
 require('dotenv').config();
 const fs = require('fs');
-const { Client, Collection, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, PermissionFlagsBits } = require('discord.js');
+const { Client, Collection, GatewayIntentBits, Partials, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, PermissionFlagsBits } = require('discord.js');
 const { connectDB, DisciplinePending, StrikePending, QotdSchedule, AwarenessSchedule, CheckinSession, TopostSession, TrainingInvite, ReminderState, RobloxGroupBlacklist } = require('./db');
 
 const ALLOWED_ROLE_ID = '1485100238715883720';
@@ -40,7 +40,9 @@ const client = new Client({
         GatewayIntentBits.DirectMessages,
         GatewayIntentBits.MessageContent
     ],
-    partials: ['CHANNEL', 'MESSAGE']
+    // discord.js v14 needs the Partials enum (the old 'CHANNEL'/'MESSAGE' strings are ignored),
+    // otherwise DMs from users whose DM chat isn't cached — e.g. after a restart — never arrive.
+    partials: [Partials.Channel, Partials.Message]
 });
 
 client.commands = new Collection();
@@ -2388,6 +2390,7 @@ client.on('interactionCreate', async (interaction) => {
     if (interaction.customId.startsWith('pay_override_') ||
         interaction.customId.startsWith('pay_loa_') ||
         interaction.customId.startsWith('pay_deduction_') ||
+        interaction.customId.startsWith('pay_roblox_') ||
         interaction.customId === 'pay_finalize' ||
         interaction.customId === 'pay_mark_paid' ||
         interaction.customId === 'pay_mark_paid_confirm' ||
@@ -2854,7 +2857,8 @@ client.on('interactionCreate', async (interaction) => {
 
     // ── Pay system modals ──
     if (interaction.customId.startsWith('pay_override_modal_') ||
-        interaction.customId.startsWith('pay_deduction_modal_')) {
+        interaction.customId.startsWith('pay_deduction_modal_') ||
+        interaction.customId.startsWith('pay_roblox_modal_')) {
         const payCalc = client.commands.get('pay-calculate');
         if (payCalc) await payCalc.handleModal(interaction, client);
     }
