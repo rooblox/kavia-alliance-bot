@@ -177,7 +177,14 @@ const paySessionSchema = new mongoose.Schema({
     updatedAt: { type: Date, default: Date.now }
 }, { minimize: false });
 
-const Alliance            = mongoose.models.Alliance           || mongoose.model('Alliance', allianceSchema);
+// Staff Roblox usernames remembered between pay months (entered once, reused every month)
+const staffRobloxUsernameSchema = new mongoose.Schema({
+    userId:         { type: String, required: true, unique: true },
+    robloxUsername: { type: String, required: true },
+    updatedAt:      { type: Date, default: Date.now }
+});
+
+const Alliance            = mongoose.models.Alliance          || mongoose.model('Alliance', allianceSchema);
 const AllianceListMessage = mongoose.models.AllianceListMessage || mongoose.model('AllianceListMessage', allianceListMessageSchema);
 const DisciplinePending   = mongoose.models.DisciplinePending   || mongoose.model('DisciplinePending', disciplinePendingSchema);
 const StrikePending       = mongoose.models.StrikePending       || mongoose.model('StrikePending', strikePendingSchema);
@@ -190,6 +197,7 @@ const TrainingInvite      = mongoose.models.TrainingInvite      || mongoose.mode
 const ReminderState          = mongoose.models.ReminderState          || mongoose.model('ReminderState', reminderStateSchema);
 const RobloxGroupBlacklist   = mongoose.models.RobloxGroupBlacklist   || mongoose.model('RobloxGroupBlacklist', robloxGroupBlacklistSchema);
 const PaySession             = mongoose.models.PaySession             || mongoose.model('PaySession', paySessionSchema);
+const StaffRobloxUsername    = mongoose.models.StaffRobloxUsername    || mongoose.model('StaffRobloxUsername', staffRobloxUsernameSchema);
 
 module.exports = {
     connectDB,
@@ -205,5 +213,6 @@ module.exports = {
     TrainingInvite,
     ReminderState,
     RobloxGroupBlacklist,
-    PaySession
+    PaySession,
+    StaffRobloxUsername
 };

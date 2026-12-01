@@ -4,7 +4,7 @@ const {
     TextInputBuilder, TextInputStyle, StringSelectMenuBuilder,
     StringSelectMenuOptionBuilder
 } = require('discord.js');
-const { QotdSchedule, PaySession } = require('../db');
+const { QotdSchedule, PaySession, StaffRobloxUsername } = require('../db');
 
 // ── Constants ──
 const PR_MEMBER_ROLE_ID     = '1417981534421520515';
@@ -79,12 +79,45 @@ function buildRobloxEntryRow(userId, disabledLabel = null) {
     );
 }
 
-// Save a member's Roblox username and update their review card
+// DM a member asking for their Roblox username, and remember which review card to update.
+// Returns true if the DM was delivered.
+async function sendRobloxRequest(client, userId, reviewChannelId, reviewMessageId) {
+    try {
+        const user = await client.users.fetch(userId);
+        await user.send({
+            embeds: [new EmbedBuilder()
+                .setTitle('🎮 Roblox Username Needed')
+                .setDescription(
+                    `Hey <@${userId}>! 👋\n\n` +
+                    `PR Leadership is processing your monthly pay and needs your **Roblox username** so payment can be sent to the right account.\n\n` +
+                    `Press **🎮 Enter Roblox Username** below and type it in. There's no time limit.\n` +
+                    `*(You can also just reply to this DM with your username.)*\n\n` +
+                    `You'll only need to do this once — we'll remember it for future months.\n\n` +
+                    `*Example:* \`Connor_iRBLX\``
+                )
+                .setColor(0x9B59B6)
+                .setFooter({ text: 'Kavià Café — Public Relations Department' })
+                .setTimestamp()],
+            components: [buildRobloxEntryRow(userId)]
+        });
+        pendingRobloxRequests.set(userId, { reviewChannelId, reviewMessageId });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// Save a member's Roblox username (this month + remembered for future months) and update their review card
 async function saveRobloxUsername(userId, robloxUsername, client) {
     paySession[userId].robloxUsername = robloxUsername;
     const request = pendingRobloxRequests.get(userId);
     pendingRobloxRequests.delete(userId);
     await saveSession();
+    await StaffRobloxUsername.findOneAndUpdate(
+        { userId },
+        { robloxUsername, updatedAt: new Date() },
+        { upsert: true }
+    ).catch(err => console.error('[pay] Failed to remember Roblox username:', err));
 
     if (!request) return;
     try {
@@ -168,6 +201,9 @@ async function buildMemberRecord(member, guild) {
     const finalPay = Math.max(0, base - totalDeductions);
     const msgCount = getMemberMessageCount(member.id);
 
+    // Use the username they gave in a previous month, if any
+    const saved = await StaffRobloxUsername.findOne({ userId: member.id }).lean().catch(() => null);
+
     return {
         userId: member.id,
         displayName: member.displayName,
@@ -180,7 +216,7 @@ async function buildMemberRecord(member, guild) {
         overrideBy: null,
         overrideReason: null,
         msgCount,
-        robloxUsername: null
+        robloxUsername: saved?.robloxUsername || null
     };
 }
 
@@ -238,11 +274,19 @@ function buildReviewButtons(userId, robloxUsername = null) {
             .setCustomId(`pay_deduction_${userId}`)
             .setLabel('➕ Add Deduction')
             .setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder()
-            .setCustomId(`pay_roblox_${userId}`)
-            .setLabel(robloxUsername ? '🎮 Re-request Username' : '🎮 Request Roblox Username')
-            .setStyle(robloxUsername ? ButtonStyle.Success : ButtonStyle.Primary)
+        robloxUsernameButton(userId, robloxUsername)
     );
+}
+
+// Username button shows where things stand:
+//   saved username → green "Re-request Username"
+//   DM already sent, no answer yet → grey "Awaiting Username (Resend DM)"
+//   not asked yet → blue "Request Roblox Username"
+function robloxUsernameButton(userId, robloxUsername) {
+    const btn = new ButtonBuilder().setCustomId(`pay_roblox_${userId}`);
+    if (robloxUsername) return btn.setLabel('🎮 Re-request Username').setStyle(ButtonStyle.Success);
+    if (pendingRobloxRequests.has(userId)) return btn.setLabel('⏳ Awaiting Username (Resend DM)').setStyle(ButtonStyle.Secondary);
+    return btn.setLabel('🎮 Request Roblox Username').setStyle(ButtonStyle.Primary);
 }
 
 // ── Build finalize button row ──
@@ -317,14 +361,27 @@ module.exports = {
             allowedMentions: { roles: [LEADERSHIP_ROLE_ID] }
         });
 
-        // Post each member embed
+        // Post each member embed, and automatically DM anyone without a saved Roblox username
+        let autoAsked = 0;
+        const couldNotDm = [];
         for (let i = 0; i < records.length; i++) {
             const record = records[i];
-            await reviewChannel.send({
+            const reviewMsg = await reviewChannel.send({
                 embeds: [buildReviewEmbed(record, i, records.length)],
                 components: [buildReviewButtons(record.userId, record.robloxUsername)]
             });
+            if (!record.robloxUsername) {
+                const sent = await sendRobloxRequest(client, record.userId, reviewChannel.id, reviewMsg.id);
+                if (sent) {
+                    autoAsked++;
+                    // Switch the card's button to "Awaiting Username" so nobody sends a second DM by accident
+                    await reviewMsg.edit({ components: [buildReviewButtons(record.userId, null)] }).catch(() => {});
+                } else {
+                    couldNotDm.push(`<@${record.userId}>`);
+                }
+            }
         }
+        await saveSession();
 
         // Post finalize button
         await reviewChannel.send({
@@ -335,7 +392,10 @@ module.exports = {
             components: [buildFinalizeRow()]
         });
 
-        await interaction.editReply(`✅ Pay review posted in <#${REVIEW_LOG_CHANNEL_ID}>! Review each member and click **Finalize & Send DMs** when ready.`);
+        const usernameNote =
+            (autoAsked ? `\n🎮 Asked **${autoAsked}** member(s) for their Roblox username by DM — their cards will update as they answer.` : '\n🎮 Everyone already has a saved Roblox username.') +
+            (couldNotDm.length ? `\n⚠️ Couldn't DM (DMs closed): ${couldNotDm.join(', ')} — ask them directly, then use **🎮 Request Roblox Username** on their card.` : '');
+        await interaction.editReply(`✅ Pay review posted in <#${REVIEW_LOG_CHANNEL_ID}>! Review each member and click **Finalize & Send DMs** when ready.${usernameNote}`);
     },
 
     async handleButton(interaction, client) {
@@ -428,33 +488,12 @@ module.exports = {
             }
             await interaction.deferReply({ ephemeral: true });
 
-            try {
-                const user = await client.users.fetch(userId);
-                await user.send({
-                    embeds: [new EmbedBuilder()
-                        .setTitle('🎮 Roblox Username Needed')
-                        .setDescription(
-                            `Hey <@${userId}>! 👋\n\n` +
-                            `PR Leadership is processing your monthly pay and needs your **Roblox username** so payment can be sent to the right account.\n\n` +
-                            `Press **🎮 Enter Roblox Username** below and type it in. There's no time limit.\n` +
-                            `*(You can also just reply to this DM with your username.)*\n\n` +
-                            `*Example:* \`Connor_iRBLX\``
-                        )
-                        .setColor(0x9B59B6)
-                        .setFooter({ text: 'Kavià Café — Public Relations Department' })
-                        .setTimestamp()],
-                    components: [buildRobloxEntryRow(userId)]
-                });
-
-                // Store the request so we can capture their answer (saved, so it survives restarts)
-                pendingRobloxRequests.set(userId, {
-                    reviewChannelId: interaction.channel.id,
-                    reviewMessageId: interaction.message.id
-                });
+            const sent = await sendRobloxRequest(client, userId, interaction.channel.id, interaction.message.id);
+            if (sent) {
                 await saveSession();
-
+                await interaction.message.edit({ components: [buildReviewButtons(userId, paySession[userId].robloxUsername)] }).catch(() => {});
                 await interaction.editReply(`✅ DM sent to <@${userId}>! They can press a button to enter their Roblox username. The review card will update automatically once they do.`);
-            } catch (err) {
+            } else {
                 await interaction.editReply(`❌ Couldn't DM <@${userId}> — they may have DMs disabled. You can ask them directly.`);
             }
             return;
