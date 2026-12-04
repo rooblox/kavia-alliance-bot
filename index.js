@@ -3223,4 +3223,8 @@ function startBlacklistWatchLoop(client) {
     setInterval(() => runBlacklistWatchScan(client), SEVEN_DAYS);
 }
 
+// Safety net: log errors instead of letting one failed Discord call crash the whole bot
+client.on('error', err => console.error('[client error]', err));
+process.on('unhandledRejection', err => console.error('[unhandled rejection]', err));
+
 client.login(process.env.TOKEN);

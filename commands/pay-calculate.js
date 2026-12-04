@@ -224,13 +224,23 @@ async function acceptRobloxUsername(userId, raw, client) {
     for (const f of followUps) {
         try {
             const requester = await client.users.fetch(f.requesterId);
+            const held = f.amount !== null && f.amount !== undefined;
             await requester.send({
                 embeds: [new EmbedBuilder()
-                    .setTitle('🎮 Roblox Username Received')
-                    .setDescription(`<@${userId}> sent their Roblox username: **${result.name}**\n${groupStatusText({ robloxUsername: result.name, robloxInGroup: inGroup })}`)
+                    .setTitle(held ? '💸 Ready to Pay — Username Received' : '🎮 Roblox Username Received')
+                    .setDescription(
+                        `<@${userId}> sent their Roblox username: \`${result.name}\`\n${groupStatusText({ robloxUsername: result.name, robloxInGroup: inGroup })}` +
+                        (held ? `\n\nTheir payment of **${f.amount} R$** was on hold. Press **✅ Mark as Paid** once you've paid them — they'll get a DM.` : '')
+                    )
                     .setColor(0x2ECC71)
                     .setFooter({ text: 'Kavià Café — Pay System' })
-                    .setTimestamp()]
+                    .setTimestamp()],
+                components: held ? [new ActionRowBuilder().addComponents(
+                    new ButtonBuilder()
+                        .setCustomId(`pay_followup_paid_${f._id}`)
+                        .setLabel('✅ Mark as Paid')
+                        .setStyle(ButtonStyle.Success)
+                )] : []
             });
         } catch (err) {
             console.error('[pay] Could not DM requester about username:', err.message);
@@ -269,6 +279,88 @@ function buildFollowUpRows(records) {
                 .addOptions(options)
         )
     ];
+}
+
+// Re-draw a member's pay card in the review channel (safe if the card is gone)
+async function updateReviewCard(client, userId) {
+    if (!paySession?.[userId]) return;
+    const card = await findReviewCard(client, userId);
+    if (!card) return;
+    const records = Object.values(paySession);
+    const idx = records.findIndex(r => r.userId === userId);
+    await card.edit({
+        embeds: [buildReviewEmbed(paySession[userId], idx, records.length)],
+        components: [buildReviewButtons(userId, paySession[userId].robloxUsername)]
+    }).catch(err => console.error('[pay] Could not update review card:', err.message));
+}
+
+// ── Pay summary layout ──
+// Sections: a copy-paste payout list, anything that needs attention, then one short block per member.
+function groupBadge(r) {
+    if (r.robloxInGroup === true) return '✅ in group';
+    if (r.robloxInGroup === false) return '❌ NOT in group';
+    return '⚠️ group not checked';
+}
+
+function canBePaid(r) {
+    return !!r.robloxUsername && r.robloxInGroup !== false;
+}
+
+function buildPaySummarySections(records) {
+    const sections = [];
+
+    const payable = records.filter(r => canBePaid(r) && r.finalPay > 0);
+    if (payable.length) {
+        const width = Math.max(...payable.map(r => r.robloxUsername.length));
+        const total = payable.reduce((n, r) => n + r.finalPay, 0);
+        sections.push(
+            `**💸 Payout list** — ${payable.length} member(s), **${total} R$** total\n` +
+            '```\n' + payable.map(r => `${r.robloxUsername.padEnd(width)}  ${String(r.finalPay).padStart(4)} R$`).join('\n') + '\n```'
+        );
+    }
+
+    const attention = records.filter(r => !canBePaid(r)).map(r => !r.robloxUsername
+        ? `• **${r.displayName}** — ${r.finalPay} R$ — 🎮 no Roblox username yet`
+        : `• **${r.displayName}** — ${r.finalPay} R$ — \`${r.robloxUsername}\` ❌ not in the Kavià group`);
+    if (attention.length) {
+        sections.push(`**⚠️ Needs attention** — not in the payout list, won't be told they're paid\n${attention.join('\n')}`);
+    }
+
+    sections.push('**👥 Details**');
+    for (const r of records) {
+        const lines = [`**${r.displayName}** · ${r.role} — **${r.finalPay} R$**`];
+        lines.push(r.robloxUsername ? `🎮 \`${r.robloxUsername}\` · ${groupBadge(r)}` : '🎮 *no username*');
+        if (r.isLOA) lines.push('🏖️ LOA — 0 pay');
+        else if (r.overrideBy) lines.push(`📝 ${r.overrideReason} *(by ${r.overrideBy})*`);
+        sections.push(lines.join('\n'));
+    }
+    return sections;
+}
+
+// Send the summary, splitting into extra messages if it's too long for one embed.
+// Fields, footer and buttons go on the last message.
+async function sendPaySummary(target, { title, color, sections, fields, footer, components }) {
+    const chunks = [];
+    let current = '';
+    for (const sec of sections) {
+        const next = current ? `${current}\n\n${sec}` : sec;
+        if (next.length > 3800 && current) { chunks.push(current); current = sec; }
+        else current = next;
+    }
+    if (current) chunks.push(current);
+
+    for (let i = 0; i < chunks.length; i++) {
+        const last = i === chunks.length - 1;
+        const embed = new EmbedBuilder()
+            .setTitle(i === 0 ? title : `${title} (cont.)`)
+            .setDescription(chunks[i].slice(0, 4096))
+            .setColor(color);
+        if (last) {
+            if (fields?.length) embed.addFields(fields);
+            embed.setFooter({ text: footer }).setTimestamp();
+        }
+        await target.send({ embeds: [embed], components: last ? (components || []) : [] });
+    }
 }
 
 // Find a member's review card in the review channel (so a re-request can still update it)
@@ -735,7 +827,7 @@ module.exports = {
             await interaction.message.edit({
                 embeds: [buildReviewEmbed(paySession[userId], idx, records.length)],
                 components: [buildReviewButtons(userId, paySession[userId].robloxUsername)]
-            });
+            }).catch(err => console.error('[pay] Could not update review card:', err.message));
             return;
         }
 
@@ -799,7 +891,6 @@ module.exports = {
             const guild = await client.guilds.fetch(ALLIANCE_GUILD_ID).catch(() => null);
             let dmSuccess = 0;
             let dmFailed = 0;
-            const logLines = [];
 
             // Re-check Kavià group membership right now, in case anyone left since entering their username
             for (const record of records) {
@@ -858,31 +949,26 @@ module.exports = {
                     dmFailed++;
                 }
 
-                const overrideTag = record.overrideBy ? ` [⚠️ Manual Override by ${record.overrideBy}: ${record.overrideReason}]` : '';
-                const loaTag = record.isLOA ? ' [🏖️ LOA — 0 Pay]' : '';
-                const robloxTag = record.robloxUsername
-                    ? ` | 🎮 ${record.robloxUsername} — ${groupStatusText(record)}`
-                    : ' | 🎮 *(no username)*';
-                logLines.push(`• **${record.displayName}** (${record.role}): **${record.finalPay} R$**${loaTag}${overrideTag}${robloxTag}`);
             }
+            const summarySections = buildPaySummarySections(records);
 
             // DM overseer the full list
             try {
                 const overseer = await client.users.fetch(OVERSEER_USER_ID);
-                const overseerEmbed = new EmbedBuilder()
-                    .setTitle('📋 Monthly Pay Summary — Kavià PR Team')
-                    .setDescription(logLines.join('\n'))
-                    .setColor(0x9B59B6)
-                    .addFields(
+                await sendPaySummary(overseer, {
+                    title: '📋 Monthly Pay Summary — Kavià PR Team',
+                    color: 0x9B59B6,
+                    sections: summarySections,
+                    fields: [
                         { name: '✅ DMs Sent', value: `${dmSuccess}`, inline: true },
                         { name: '❌ DMs Failed', value: `${dmFailed}`, inline: true },
                         { name: 'Initiated By', value: paySessionInitiator || 'Unknown', inline: true },
                         { name: '❌ Not in Kavià Group', value: `${notInGroupCount}`, inline: true },
                         { name: '🎮 No Username', value: `${noUsernameCount}`, inline: true }
-                    )
-                    .setFooter({ text: 'Kavià Café — Pay System' })
-                    .setTimestamp();
-                await overseer.send({ embeds: [overseerEmbed], components: buildFollowUpRows(records) });
+                    ],
+                    footer: 'Kavià Café — Pay System',
+                    components: buildFollowUpRows(records)
+                });
             } catch (e) {
                 console.error('Failed to DM overseer:', e);
             }
@@ -890,17 +976,15 @@ module.exports = {
             // Post final log in channel with Mark as Paid button
             const reviewChannel = await client.channels.fetch(REVIEW_LOG_CHANNEL_ID).catch(() => null);
             if (reviewChannel) {
-                await reviewChannel.send({
-                    embeds: [new EmbedBuilder()
-                        .setTitle('📋 Pay Finalized — Monthly Summary')
-                        .setDescription(logLines.join('\n'))
-                        .setColor(0x2ECC71)
-                        .addFields(
-                            { name: '✅ DMs Sent', value: `${dmSuccess}`, inline: true },
-                            { name: '❌ DMs Failed (open DMs required)', value: `${dmFailed}`, inline: true }
-                        )
-                        .setFooter({ text: `Finalized by ${interaction.user.tag}` })
-                        .setTimestamp()],
+                await sendPaySummary(reviewChannel, {
+                    title: '📋 Pay Finalized — Monthly Summary',
+                    color: 0x2ECC71,
+                    sections: summarySections,
+                    fields: [
+                        { name: '✅ DMs Sent', value: `${dmSuccess}`, inline: true },
+                        { name: '❌ DMs Failed (open DMs required)', value: `${dmFailed}`, inline: true }
+                    ],
+                    footer: `Finalized by ${interaction.user.tag}`,
                     components: [
                         new ActionRowBuilder().addComponents(
                             new ButtonBuilder()
@@ -913,7 +997,7 @@ module.exports = {
                 });
             }
 
-            await interaction.message.edit({ components: [] });
+            await interaction.message.edit({ components: [] }).catch(() => {});
             return;
         }
 
@@ -924,8 +1008,13 @@ module.exports = {
             }
 
             // Confirm first
+            const allRecords = Object.values(paySession);
+            const onHold = allRecords.filter(r => !canBePaid(r));
             await interaction.reply({
-                content: `Are you sure you want to DM all **${Object.keys(paySession).length}** members that they have been paid?\n` +
+                content: `Are you sure you want to DM **${allRecords.length - onHold.length}** member(s) that they have been paid?\n` +
+                    (onHold.length
+                        ? `⚠️ **${onHold.length}** will be told their payment is **on hold** instead (no Roblox username or not in the group): ${onHold.map(r => `**${r.displayName}**`).join(', ')}\n`
+                        : '') +
                     `*(Anyone marked ⏳ not in the group long enough gets their scheduled date instead.)*`,
                 components: [new ActionRowBuilder().addComponents(
                     new ButtonBuilder()
@@ -955,7 +1044,38 @@ module.exports = {
             }).lean().catch(() => []);
             const waitingByMember = new Map(waiting.map(w => [w.memberId, w]));
 
+            const heldNames = [];
             for (const record of records) {
+                // No username, or account not in the group → don't say "paid"; ask them to fix it
+                if (!canBePaid(record)) {
+                    heldNames.push(`**${record.displayName}** (${record.finalPay} R$)`);
+                    // When they fix it, whoever pressed Mark as Paid gets a DM with a Mark as Paid button
+                    await PayFollowUp.findOneAndUpdate(
+                        { kind: 'username', memberId: record.userId, done: false },
+                        { requesterId: interaction.user.id, amount: record.finalPay, createdAt: new Date() },
+                        { upsert: true }
+                    ).catch(() => {});
+                    const reason = !record.robloxUsername
+                        ? 'we still need your **Roblox username**'
+                        : `your Roblox account \`${record.robloxUsername}\` isn't in the **Kavià Café** group (join here: ${KAVIA_GROUP_LINK})`;
+                    try {
+                        const user = await client.users.fetch(record.userId);
+                        await user.send({
+                            embeds: [new EmbedBuilder()
+                                .setTitle('⏸️ Payment On Hold — Kavià Café PR Team')
+                                .setDescription(
+                                    `Hi <@${record.userId}>! Everyone else has been paid for this month, but your **${record.finalPay} R$** is on hold because ${reason}.\n\n` +
+                                    `Press **🎮 Enter Roblox Username** below (or reply with it). Once it checks out, leadership will be told to send your payment. 💜`
+                                )
+                                .setColor(0xE67E22)
+                                .setFooter({ text: 'Kavià Café — Public Relations Department' })
+                                .setTimestamp()],
+                            components: [buildRobloxEntryRow(record.userId)]
+                        });
+                    } catch { /* DMs closed */ }
+                    continue;
+                }
+
                 const wait = waitingByMember.get(record.userId);
                 if (wait) {
                     try {
@@ -1004,18 +1124,25 @@ module.exports = {
                 } catch { /* silent */ }
             }
 
-            // Mark the button as used
-            const reviewChannel = await client.channels.fetch(REVIEW_LOG_CHANNEL_ID).catch(() => null);
-            if (reviewChannel) {
-                await interaction.message.edit({
+            // Mark the confirm message as used (it's a private message, so edit it through the interaction)
+            {
+                await interaction.editReply({
+                    content: '✅ Done.',
                     components: [new ActionRowBuilder().addComponents(
                         new ButtonBuilder()
                             .setCustomId('pay_mark_paid_done')
-                            .setLabel('✅ Paid — All Members Notified')
+                            .setLabel(heldNames.length ? `✅ Paid — ${heldNames.length} on hold` : '✅ Paid — All Members Notified')
                             .setStyle(ButtonStyle.Success)
                             .setDisabled(true)
                     )]
-                });
+                }).catch(() => {});
+            }
+            if (heldNames.length) {
+                await interaction.followUp({
+                    content: `⏸️ Not told they were paid (asked to fix their username instead): ${heldNames.join(', ')}\n` +
+                        `You'll get a DM with a **✅ Mark as Paid** button when each one sends a valid username.`,
+                    ephemeral: true
+                }).catch(() => {});
             }
 
             // Clear session
@@ -1273,7 +1400,7 @@ module.exports = {
             await interaction.message.edit({
                 embeds: [buildReviewEmbed(paySession[userId], idx, records.length)],
                 components: [buildReviewButtons(userId, paySession[userId].robloxUsername)]
-            });
+            }).catch(err => console.error('[pay] Could not update review card:', err.message));
             return;
         }
 
@@ -1300,12 +1427,9 @@ module.exports = {
             }
             await saveSession();
 
-            const records = Object.values(paySession);
-            const idx = records.findIndex(r => r.userId === userId);
-            await interaction.message.edit({
-                embeds: [buildReviewEmbed(paySession[userId], idx, records.length)],
-                components: [buildReviewButtons(userId, paySession[userId].robloxUsername)]
-            });
+            // This form was opened from the private deduction dropdown, so close that and update the card itself
+            await interaction.editReply({ content: `✅ Deduction applied: **${label}** (−${amount} R$)`, components: [] }).catch(() => {});
+            await updateReviewCard(client, userId);
             return;
         }
     }
