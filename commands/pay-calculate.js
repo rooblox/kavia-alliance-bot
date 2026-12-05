@@ -5,7 +5,7 @@ const {
     StringSelectMenuOptionBuilder
 } = require('discord.js');
 const axios = require('axios');
-const { QotdSchedule, PaySession, StaffRobloxUsername, PayFollowUp } = require('../db');
+const { QotdSchedule, PaySession, StaffRobloxUsername, PayFollowUp, AwarenessSchedule, Alliance } = require('../db');
 
 // ── Constants ──
 const PR_MEMBER_ROLE_ID     = '1417981534421520515';
@@ -471,6 +471,69 @@ function getMemberMessageCount(userId) {
     }
 }
 
+// ── Quota counts for the month that just ended (awareness claims + alliances made) ──
+// The pay card shows these so nobody gets a quota deduction for work the bot didn't see.
+function previousMonth(now = new Date()) {
+    // Month boundaries in New York time
+    const ny = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }));
+    const y = ny.getMonth() === 0 ? ny.getFullYear() - 1 : ny.getFullYear();
+    const m = ny.getMonth() === 0 ? 11 : ny.getMonth() - 1; // 0-based
+    const start = new Date(Date.UTC(y, m, 1, 5));      // ~midnight New York
+    const end = new Date(Date.UTC(y, m + 1, 1, 5));
+    return {
+        key: `${y}-${String(m + 1).padStart(2, '0')}`,   // same format /awareness uses
+        name: new Date(Date.UTC(y, m, 15)).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+        start, end
+    };
+}
+
+async function loadQuotaData(client, guild) {
+    const period = previousMonth();
+
+    // Awareness: who claimed / posted in that month's schedule
+    const awareness = await AwarenessSchedule.findOne({ monthKey: period.key }).lean().catch(() => null);
+    const awarenessByUser = {};
+    for (const e of awareness?.entries || []) {
+        const a = awarenessByUser[e.userId] ||= { claimed: 0, posted: 0 };
+        a.claimed++;
+        if (e.completed) a.posted++;
+    }
+
+    // Alliances added in that month, credited to whoever ran /alliance-add
+    const alliancesByUser = {};
+    const credited = new Set();
+    const added = await Alliance.find({ addedAt: { $gte: period.start, $lt: period.end } }).lean().catch(() => []);
+    for (const a of added) {
+        if (!a.addedBy) continue;
+        (alliancesByUser[a.addedBy] ||= []).push(a.groupName);
+        credited.add(a.groupName);
+    }
+
+    // Alliances added before the bot saved "added by": read it from the #alliance-add log messages
+    const unknown = added.filter(a => !a.addedBy).map(a => a.groupName);
+    if (unknown.length) {
+        const logChannel = guild.channels.cache.find(ch => ch.name === 'alliance-add');
+        const messages = logChannel ? await logChannel.messages.fetch({ limit: 100 }).catch(() => null) : null;
+        const tagToId = new Map(guild.members.cache.map(m => [m.user.tag, m.id]));
+        for (const msg of messages?.values() || []) {
+            const embed = msg.embeds[0];
+            const title = embed?.title || '';
+            if (!title.startsWith('✨ New Alliance Added: ')) continue;
+            const name = title.replace('✨ New Alliance Added: ', '');
+            if (!unknown.includes(name) || credited.has(name)) continue;
+            const tag = embed.fields?.find(f => f.name === 'Added By')?.value;
+            const id = tagToId.get(tag);
+            if (!id) continue;
+            (alliancesByUser[id] ||= []).push(name);
+            credited.add(name);
+        }
+    }
+
+    return { period, awarenessByUser, alliancesByUser };
+}
+
+let quotaData = null;
+
 // ── Build per-member pay record ──
 async function buildMemberRecord(member, guild) {
     const isLeadership = member.roles.cache.has(PR_LEADERSHIP_ROLE_ID);
@@ -528,7 +591,13 @@ async function buildMemberRecord(member, guild) {
         msgCount,
         robloxUsername: saved?.robloxUsername || null,
         robloxUserId,
-        robloxInGroup
+        robloxInGroup,
+        quota: quotaData ? {
+            month: quotaData.period.name,
+            awarenessClaimed: quotaData.awarenessByUser[member.id]?.claimed || 0,
+            awarenessPosted: quotaData.awarenessByUser[member.id]?.posted || 0,
+            alliances: quotaData.alliancesByUser[member.id] || []
+        } : null
     };
 }
 
@@ -561,6 +630,14 @@ function buildReviewEmbed(record, index, total) {
             { name: '💵 Base Pay', value: `${record.base} R$`, inline: true },
             { name: '📉 Deductions', value: deductionLines, inline: false },
             { name: '💬 Messages in Hub (this month)', value: `${record.msgCount}`, inline: true },
+            ...(record.quota ? [{
+                name: `📊 Quota — ${record.quota.month}`,
+                value:
+                    `📅 Awareness: **${record.quota.awarenessClaimed}** claimed, **${record.quota.awarenessPosted}** posted\n` +
+                    `🤝 Alliances made: **${record.quota.alliances.length}**` +
+                    (record.quota.alliances.length ? ` (${record.quota.alliances.join(', ')})`.slice(0, 900) : ''),
+                inline: false
+            }] : []),
             { name: '✅ Final Pay', value: payDisplay, inline: false }
         )
         .setFooter({ text: `Member ${index + 1} of ${total} • React buttons below to adjust` })
@@ -647,6 +724,7 @@ module.exports = {
         paySession = {};
         paySessionInitiator = interaction.user.tag;
 
+        quotaData = await loadQuotaData(client, guild);
         for (const [, member] of prMembers) {
             const record = await buildMemberRecord(member, guild);
             paySession[member.id] = record;

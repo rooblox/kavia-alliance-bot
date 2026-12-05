@@ -214,7 +214,9 @@ We're so excited to be working together and building a strong relationship.
                 team,
                 strikes: [],
                 theirRepIds: [theirRep1?.id, theirRep2?.id].filter(Boolean),
-                ourRepIds
+                ourRepIds,
+                addedBy: interaction.user.id, // counts toward their alliance quota on the pay card
+                addedAt: new Date()
             });
 
             await refreshAllianceList(client);

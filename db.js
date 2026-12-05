@@ -59,6 +59,7 @@ const allianceSchema = new mongoose.Schema({
             addedOn: String
         }
     ],
+    addedBy: { type: String, default: null }, // Discord ID of whoever ran /alliance-add (alliance quota)
     addedAt: { type: Date, default: Date.now }
 });
 
