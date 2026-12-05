@@ -198,6 +198,14 @@ const payFollowUpSchema = new mongoose.Schema({
     createdAt:   { type: Date, default: Date.now }
 });
 
+// Weekly stats report numbers — saved so restarts don't reset them to 0
+const weeklyStatsSchema = new mongoose.Schema({
+    key:          { type: String, required: true, unique: true }, // always 'stats'
+    current:      { type: mongoose.Schema.Types.Mixed, default: {} },
+    last:         { type: mongoose.Schema.Types.Mixed, default: {} },
+    lastReportAt: { type: Date, default: null }
+}, { minimize: false });
+
 const Alliance            = mongoose.models.Alliance         || mongoose.model('Alliance', allianceSchema);
 const AllianceListMessage = mongoose.models.AllianceListMessage || mongoose.model('AllianceListMessage', allianceListMessageSchema);
 const DisciplinePending   = mongoose.models.DisciplinePending   || mongoose.model('DisciplinePending', disciplinePendingSchema);
@@ -213,6 +221,7 @@ const RobloxGroupBlacklist   = mongoose.models.RobloxGroupBlacklist   || mongoos
 const PaySession             = mongoose.models.PaySession             || mongoose.model('PaySession', paySessionSchema);
 const StaffRobloxUsername    = mongoose.models.StaffRobloxUsername    || mongoose.model('StaffRobloxUsername', staffRobloxUsernameSchema);
 const PayFollowUp            = mongoose.models.PayFollowUp            || mongoose.model('PayFollowUp', payFollowUpSchema);
+const WeeklyStats            = mongoose.models.WeeklyStats            || mongoose.model('WeeklyStats', weeklyStatsSchema);
 
 module.exports = {
     connectDB,
@@ -230,5 +239,6 @@ module.exports = {
     RobloxGroupBlacklist,
     PaySession,
     StaffRobloxUsername,
-    PayFollowUp
+    PayFollowUp,
+    WeeklyStats
 };

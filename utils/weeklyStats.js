@@ -1,5 +1,6 @@
 const { EmbedBuilder } = require('discord.js');
 const { loadAlliances } = require('./allianceStorage');
+const { WeeklyStats } = require('../db');
 
 const WEEKLY_REPORT_CHANNEL_ID = '1551046474266312754';
 const ALLIANCE_GUILD_ID = '1385081586285940796';
@@ -29,14 +30,69 @@ function freshWeek() {
     };
 }
 
+// ── Saving to MongoDB (so restarts don't wipe the week) ──
+let loaded = false;
+let lastReportAt = null;   // when the last weekly report was posted
+let saveTimer = null;
+
+// Load saved numbers when the bot starts. Anything counted before loading finishes is added on top.
+const loadPromise = WeeklyStats.findOne({ key: 'stats' }).lean()
+    .then(doc => {
+        if (doc) {
+            current = mergeWeeks(doc.current || {}, current);
+            last = { ...freshWeek(), ...(doc.last || {}) };
+            lastReportAt = doc.lastReportAt ? new Date(doc.lastReportAt) : null;
+            console.log(`✅ Restored weekly stats (${current.messagesInHub} hub messages so far this week)`);
+        }
+    })
+    .catch(err => console.error('❌ Failed to load weekly stats:', err))
+    .finally(() => { loaded = true; });
+
+// Add two weeks of numbers together
+function mergeWeeks(a, b) {
+    const out = freshWeek();
+    for (const key of Object.keys(out)) {
+        if (typeof out[key] === 'number') {
+            out[key] = (a[key] || 0) + (b[key] || 0);
+        } else {
+            for (const src of [a[key] || {}, b[key] || {}]) {
+                for (const [k, v] of Object.entries(src)) out[key][k] = (out[key][k] || 0) + v;
+            }
+        }
+    }
+    return out;
+}
+
+async function saveNow() {
+    await loadPromise;
+    await WeeklyStats.updateOne(
+        { key: 'stats' },
+        { current, last, lastReportAt },
+        { upsert: true }
+    ).catch(err => console.error('❌ Failed to save weekly stats:', err));
+}
+
+// Save a few seconds after changes (batches lots of messages into one write)
+function scheduleSave() {
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+        saveTimer = null;
+        saveNow();
+    }, 10 * 1000);
+}
+
 // ── Increment helpers ──
 function inc(key, amount = 1) {
     current[key] = (current[key] || 0) + amount;
+    scheduleSave();
 }
 
 function incStaff(staffTag) {
-    if (!current.staffActions[staffTag]) current.staffActions[staffTag] = 0;
-    current.staffActions[staffTag]++;
+    // Discord user tags can contain dots, which MongoDB can't store as keys
+    const key = String(staffTag).replace(/\./g, '\uFF0E');
+    if (!current.staffActions[key]) current.staffActions[key] = 0;
+    current.staffActions[key]++;
+    scheduleSave();
 }
 
 function incMemberMessage(userId) {
@@ -92,7 +148,7 @@ async function postWeeklyReport(client) {
 
         // Top staff member
         const staffEntries = Object.entries(current.staffActions).sort((a, b) => b[1] - a[1]);
-        const topStaff = staffEntries[0] ? `${staffEntries[0][0]} (${staffEntries[0][1]} actions)` : 'No activity';
+        const topStaff = staffEntries[0] ? `${staffEntries[0][0].replace(/\uFF0E/g, '.')} (${staffEntries[0][1]} actions)` : 'No activity';
 
         // Top member by messages
         const msgEntries = Object.entries(current.memberMessages).sort((a, b) => b[1] - a[1]);
@@ -155,39 +211,63 @@ async function postWeeklyReport(client) {
 
         await channel.send({ embeds: [allianceEmbed, serverEmbed] });
 
-        // ── Snapshot and reset ──
+        // ── Snapshot and reset (saved right away) ──
         last = JSON.parse(JSON.stringify(current));
         current = freshWeek();
+        lastReportAt = new Date();
+        await saveNow();
 
         console.log('✅ Weekly stats report posted');
     } catch (err) {
         console.error('❌ Failed to post weekly stats report:', err);
+        // Don't retry every minute if it keeps failing — try again next week
+        lastReportAt = new Date();
+        await saveNow();
     }
 }
 
-// ── Schedule checker (call this from index.js setInterval loop) ──
-let lastReportDate = null;
+// ── Schedule checker (called every minute from index.js) ──
+// Posts the report at Sunday 9AM New York time. If the bot was restarting or offline then,
+// it posts as soon as it's back, once.
+let posting = false;
 
-function checkWeeklyReport(client) {
-    const now = new Date();
-    // Convert to EST (UTC-5 or UTC-4 during DST)
-    const estOffset = isDST(now) ? -4 : -5;
-    const est = new Date(now.getTime() + estOffset * 60 * 60 * 1000);
+// Hours offset of New York from UTC at a given moment (-5 in winter, -4 in summer)
+function newYorkOffsetHours(date) {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', timeZoneName: 'shortOffset' })
+        .formatToParts(date).find(p => p.type === 'timeZoneName')?.value || 'GMT-5';
+    const m = part.match(/GMT([+-]\d+)/);
+    return m ? Number(m[1]) : -5;
+}
 
-    const isSunday = est.getUTCDay() === 0;
-    const isNineAM = est.getUTCHours() === 9 && est.getUTCMinutes() === 0;
-    const dateKey = `${est.getUTCFullYear()}-${est.getUTCMonth()}-${est.getUTCDate()}`;
+// The most recent Sunday 9:00 AM New York time that has already passed
+function lastSundayNineAM(now = new Date()) {
+    const offset = newYorkOffsetHours(now);
+    const ny = new Date(now.getTime() + offset * 3600 * 1000); // New York wall clock, read with getUTC*
+    let boundary = Date.UTC(ny.getUTCFullYear(), ny.getUTCMonth(), ny.getUTCDate() - ny.getUTCDay(), 9, 0) - offset * 3600 * 1000;
+    if (boundary > now.getTime()) boundary -= 7 * 24 * 3600 * 1000;
+    return new Date(boundary);
+}
 
-    if (isSunday && isNineAM && lastReportDate !== dateKey) {
-        lastReportDate = dateKey;
-        postWeeklyReport(client);
+async function checkWeeklyReport(client) {
+    if (!loaded || posting) return;
+    const due = lastSundayNineAM();
+
+    // First run with saved stats: don't post straight away, just start tracking from the last report time
+    if (!lastReportAt) {
+        lastReportAt = due;
+        await saveNow();
+        return;
+    }
+
+    if (lastReportAt < due) {
+        posting = true;
+        try {
+            await postWeeklyReport(client);
+            // If it couldn't post (e.g. channel missing), don't retry every minute
+            if (lastReportAt < due) { lastReportAt = new Date(); await saveNow(); }
+        } finally {
+            posting = false;
+        }
     }
 }
-
-function isDST(date) {
-    const jan = new Date(date.getFullYear(), 0, 1).getTimezoneOffset();
-    const jul = new Date(date.getFullYear(), 6, 1).getTimezoneOffset();
-    return Math.max(jan, jul) !== date.getTimezoneOffset();
-}
-
 module.exports = { stats, checkWeeklyReport, postWeeklyReport };
