@@ -13,6 +13,9 @@ const VERIFICATION_CHANNEL_ID = '1417865773271224350';
 const VERIFICATION_LOG_CHANNEL_ID = '1500612010189127891';
 const ALLIED_REPS_ROLE_ID = '1417866883750957188';
 const ALLIANCE_GUILD_ID = '1385081586285940796';
+// Anyone with the staff role in the alliance server also gets the "bot perms" role (staff command access)
+const STAFF_VERIFIED_ROLE_ID = '1417981534421520515';
+const BOT_PERMS_ROLE_ID = '1485100238715883720';
 const UNVERIFIED_ROLE_ID = '1571285634264604802';
 const KAVIA_DISCORD = 'https://discord.gg/rMtv4smu36';
 const KAVIA_ROBLOX = 'https://www.roblox.com/communities/13827902/Kavi-Cafe#!/about';
@@ -735,6 +738,7 @@ client.once('ready', async () => {
     startBannerDailyRefresh(client);
     startVerificationReminderLoop(client);
     startBlacklistWatchLoop(client);
+    syncBotPermsRole(client); // give bot perms to anyone with the staff role who's missing it
     client.commands.get('pay-calculate')?.startFollowUpLoop?.(client); // 2-week "not in group long enough" reminders
 
     // ── Ensure team log channels exist ──
@@ -1981,7 +1985,8 @@ client.on('interactionCreate', async (interaction) => {
             await ReminderState.deleteOne({ key: `verify_reminder_${userId}` }).catch(() => {});
 
             if (isStaffVerification) {
-                await member.roles.add('1417981534421520515').catch(console.error);
+                await member.roles.add(STAFF_VERIFIED_ROLE_ID).catch(console.error);
+                await member.roles.add(BOT_PERMS_ROLE_ID).catch(console.error);
             } else {
                 // Give Allied Reps role
                 await member.roles.add(ALLIED_REPS_ROLE_ID).catch(console.error);
@@ -3222,6 +3227,32 @@ function startBlacklistWatchLoop(client) {
     setTimeout(() => runBlacklistWatchScan(client), 60_000); // 1 min delay so guild is ready
     setInterval(() => runBlacklistWatchScan(client), SEVEN_DAYS);
 }
+
+// ── Bot perms role: everyone with the staff role gets it ──
+async function syncBotPermsRole(client) {
+    try {
+        const guild = await client.guilds.fetch(ALLIANCE_GUILD_ID);
+        await guild.members.fetch();
+        const missing = guild.members.cache.filter(m =>
+            !m.user.bot && m.roles.cache.has(STAFF_VERIFIED_ROLE_ID) && !m.roles.cache.has(BOT_PERMS_ROLE_ID));
+        let given = 0;
+        for (const [, member] of missing) {
+            await member.roles.add(BOT_PERMS_ROLE_ID, 'Has staff role').then(() => given++).catch(err =>
+                console.error(`[bot perms] Couldn't give role to ${member.user.tag}:`, err.message));
+        }
+        console.log(`✅ Bot perms role check: gave it to ${given} staff member(s)${missing.size > given ? `, ${missing.size - given} failed` : ''}`);
+    } catch (err) {
+        console.error('[bot perms] Startup check failed:', err);
+    }
+}
+
+// Whenever someone gets the staff role (verification or by hand), give them bot perms too
+client.on('guildMemberUpdate', async (oldMember, newMember) => {
+    if (newMember.guild.id !== ALLIANCE_GUILD_ID) return;
+    if (!newMember.roles.cache.has(STAFF_VERIFIED_ROLE_ID) || newMember.roles.cache.has(BOT_PERMS_ROLE_ID)) return;
+    await newMember.roles.add(BOT_PERMS_ROLE_ID, 'Has staff role').catch(err =>
+        console.error(`[bot perms] Couldn't give role to ${newMember.user.tag}:`, err.message));
+});
 
 // Safety net: log errors instead of letting one failed Discord call crash the whole bot
 client.on('error', err => console.error('[client error]', err));
