@@ -738,7 +738,9 @@ client.once('ready', async () => {
     startBannerDailyRefresh(client);
     startVerificationReminderLoop(client);
     startBlacklistWatchLoop(client);
-    syncBotPermsRole(client); // give bot perms to anyone with the staff role who's missing it
+    // Give bot perms to anyone with the staff role who's missing it.
+    // Wait a minute so it doesn't fetch the member list at the same time as the team roster (Discord rate-limits that).
+    setTimeout(() => syncBotPermsRole(client), 60 * 1000);
     client.commands.get('pay-calculate')?.startFollowUpLoop?.(client); // 2-week "not in group long enough" reminders
 
     // ── Ensure team log channels exist ──
@@ -1870,7 +1872,7 @@ client.on('interactionCreate', async (interaction) => {
             verifyProofPending.set(userId, {
                 userId,
                 userTag: interaction.user.tag,
-                sessionKey: messageId,
+                sessionKey,
                 allianceName,
                 allianceNameClaim: null,
                 invitedBy: null,
