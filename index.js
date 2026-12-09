@@ -3234,7 +3234,17 @@ function startBlacklistWatchLoop(client) {
 async function syncBotPermsRole(client) {
     try {
         const guild = await client.guilds.fetch(ALLIANCE_GUILD_ID);
-        await guild.members.fetch();
+        // Only ask Discord for the member list if it isn't already loaded; if Discord says
+        // "too many requests", wait the time it gives and try again (up to 3 times)
+        for (let attempt = 1; guild.members.cache.size < guild.memberCount && attempt <= 3; attempt++) {
+            try {
+                await guild.members.fetch();
+            } catch (err) {
+                const wait = err?.data?.retry_after;
+                if (!wait || attempt === 3) throw err;
+                await new Promise(r => setTimeout(r, (wait + 2) * 1000));
+            }
+        }
         const missing = guild.members.cache.filter(m =>
             !m.user.bot && m.roles.cache.has(STAFF_VERIFIED_ROLE_ID) && !m.roles.cache.has(BOT_PERMS_ROLE_ID));
         let given = 0;
