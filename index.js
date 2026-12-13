@@ -735,6 +735,7 @@ client.once('ready', async () => {
     }
 
     await ensureVerificationWelcome(client);  // creates channel, posts merged banner+verify message
+    await client.commands.get('rep-request')?.ensurePanel?.(client); // #request-a-rep channel + panel
     startBannerDailyRefresh(client);
     startVerificationReminderLoop(client);
     startBlacklistWatchLoop(client);
@@ -1324,6 +1325,21 @@ client.on('interactionCreate', async (interaction) => {
         await command.autocomplete(interaction);
     } catch (err) {
         console.error(`Error handling autocomplete for ${interaction.commandName}:`, err);
+    }
+});
+
+// Rep requests (#request-a-rep panel + staff buttons in #rep-request) — every id starts with rr_
+client.on('interactionCreate', async (interaction) => {
+    if (!(interaction.isButton() || interaction.isModalSubmit() || interaction.isAnySelectMenu())) return;
+    if (!interaction.customId?.startsWith('rr_')) return;
+    try {
+        const repRequest = client.commands.get('rep-request');
+        if (repRequest?.handleInteraction) await repRequest.handleInteraction(interaction, client);
+    } catch (err) {
+        console.error('[rep-request] Interaction error:', err);
+        const msg = { content: '❌ Something went wrong — please try again.', ephemeral: true };
+        if (interaction.deferred || interaction.replied) await interaction.followUp(msg).catch(() => {});
+        else await interaction.reply(msg).catch(() => {});
     }
 });
 

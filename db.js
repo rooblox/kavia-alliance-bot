@@ -207,6 +207,31 @@ const weeklyStatsSchema = new mongoose.Schema({
     lastReportAt: { type: Date, default: null }
 }, { minimize: false });
 
+// Rep requests from the #request-a-rep panel (or /rep-request manual)
+const repRequestSchema = new mongoose.Schema({
+    type:            { type: String, enum: ['new', 'replace', 'team'], required: true },
+    status:          { type: String, enum: ['open', 'partial', 'assigned', 'declined', 'moved'], default: 'open' },
+    movedTo:         { type: Number, default: null },  // team change requests
+    requesterId:     { type: String, required: true },
+    groupName:       { type: String, required: true },
+    registered:      { type: Boolean, default: false },   // alliance exists in the bot
+    discordLink:     { type: String, default: 'N/A' },
+    robloxLink:      { type: String, default: 'N/A' },
+    allianceLink:    { type: String, default: 'N/A' },
+    count:           { type: Number, default: 1 },
+    reason:          { type: String, default: null },
+    assigned:        [{ type: String }],
+    replaced:        [{ type: String }],
+    qa:              [{ askedBy: String, question: String, answer: String, askedAt: Date, answeredAt: Date }],
+    declinedBy:      { type: String, default: null },
+    declineReason:   { type: String, default: null },
+    staffChannelId:  { type: String, default: null },
+    staffMessageId:  { type: String, default: null },
+    allianceChannelId: { type: String, default: null }, // live status card in the alliance's own channel
+    allianceMessageId: { type: String, default: null },
+    createdAt:       { type: Date, default: Date.now }
+});
+
 const Alliance            = mongoose.models.Alliance         || mongoose.model('Alliance', allianceSchema);
 const AllianceListMessage = mongoose.models.AllianceListMessage || mongoose.model('AllianceListMessage', allianceListMessageSchema);
 const DisciplinePending   = mongoose.models.DisciplinePending   || mongoose.model('DisciplinePending', disciplinePendingSchema);
@@ -223,6 +248,7 @@ const PaySession             = mongoose.models.PaySession             || mongoos
 const StaffRobloxUsername    = mongoose.models.StaffRobloxUsername    || mongoose.model('StaffRobloxUsername', staffRobloxUsernameSchema);
 const PayFollowUp            = mongoose.models.PayFollowUp            || mongoose.model('PayFollowUp', payFollowUpSchema);
 const WeeklyStats            = mongoose.models.WeeklyStats            || mongoose.model('WeeklyStats', weeklyStatsSchema);
+const RepRequest             = mongoose.models.RepRequest             || mongoose.model('RepRequest', repRequestSchema);
 
 module.exports = {
     connectDB,
@@ -241,5 +267,6 @@ module.exports = {
     PaySession,
     StaffRobloxUsername,
     PayFollowUp,
-    WeeklyStats
+    WeeklyStats,
+    RepRequest
 };
