@@ -61,6 +61,28 @@ async function findMyAlliances(member) {
         (a.repRoleId && member.roles.cache.has(a.repRoleId)));
 }
 
+// "Bliss Bakehouse" and "bliss-bakehouse!" count as the same name
+const normalize = name => String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+// Dropdown(s) listing alliances, 25 per dropdown (Discord's limit), split A–M style when there are more
+function allianceDropdowns(type, alliances, maxMenus = 4) {
+    const rows = [];
+    for (let start = 0, n = 0; start < alliances.length && n < maxMenus; start += 25, n++) {
+        const chunk = alliances.slice(start, start + 25);
+        const range = alliances.length > 25
+            ? ` (${chunk[0].groupName[0].toUpperCase()}–${chunk[chunk.length - 1].groupName[0].toUpperCase()})`
+            : '';
+        rows.push(new ActionRowBuilder().addComponents(
+            new StringSelectMenuBuilder().setCustomId(`rr_pick_${type}_${n}`).setPlaceholder(`Pick your alliance${range}`)
+                .addOptions(chunk.map((a, i) => ({
+                    label: clip(a.groupName, 100),
+                    value: String(start + i),
+                    ...(a.team ? { description: `Team ${a.team}` } : {})
+                })))));
+    }
+    return rows;
+}
+
 // ── Panel ────────────────────────────────────────────────────
 
 function panelMessage() {
@@ -164,7 +186,7 @@ async function buildStaffMessage(req) {
                     : `**${clip(req.groupName, 200)}**\n⚠️ Not in the bot yet — run \`/alliance-add\` to set it up`,
                 inline: false
             },
-            { name: '🙋 Requested By', value: `<@${req.requesterId}>`, inline: true },
+            { name: '🙋 Requested By', value: `<@${req.requesterId}>${req.requesterIsRep === false ? '\n⚠️ Not listed as a rep of this alliance — double-check' : ''}`, inline: true },
             ...(isTeam ? [] : [{ name: '👥 Reps Needed', value: `${req.count}`, inline: true }]),
             { name: '🕒 Submitted', value: ts(req.createdAt), inline: true }
         );
@@ -426,25 +448,31 @@ async function startRequest(interaction, type) {
     const mine = await findMyAlliances(member);
 
     if (!mine.length) {
-        if (type === 'replace' || type === 'team') {
-            return interaction.editReply(`❌ We couldn't find an alliance you represent, so ${type === 'team' ? 'there\'s no team to change' : 'there\'s no rep to replace'}. If you need a rep, press **🙋 Request New Rep** instead.`);
+        // Not linked to an alliance → let them pick it from every alliance we have
+        const all = (await Alliance.find({}).lean().catch(() => []))
+            .sort((a, b) => a.groupName.localeCompare(b.groupName, undefined, { sensitivity: 'base' }));
+        requestDrafts.set(interaction.user.id, { type, alliances: all, chosen: null, listed: false });
+        const notListed = type === 'new'
+            ? [new ActionRowBuilder().addComponents(
+                new ButtonBuilder().setCustomId('rr_form_new').setLabel('🆕 My alliance isn\'t listed').setStyle(ButtonStyle.Secondary))]
+            : [];
+        if (!all.length && !notListed.length) {
+            return interaction.editReply('❌ There are no alliances set up yet. Please press **🙋 Request New Rep** instead.');
         }
-        requestDrafts.set(interaction.user.id, { type, alliances: [], chosen: null });
         return interaction.editReply({
-            content: 'We couldn\'t find your alliance in our system, so please fill in its details.',
-            components: [new ActionRowBuilder().addComponents(
-                new ButtonBuilder().setCustomId('rr_form_new').setLabel('📝 Fill in alliance details').setStyle(ButtonStyle.Primary))]
+            content: '**Which alliance is this for?** Pick it from the list' +
+                (all.length > 25 ? ' (alliances are split into a few lists, A–Z)' : '') +
+                (type === 'new' ? ', or press **🆕 My alliance isn\'t listed** if it\'s new to Kavià.' : '.'),
+            components: [...allianceDropdowns(type, all, notListed.length ? 4 : 5), ...notListed]
         });
     }
 
-    requestDrafts.set(interaction.user.id, { type, alliances: mine, chosen: mine.length === 1 ? mine[0] : null });
+    requestDrafts.set(interaction.user.id, { type, alliances: mine, chosen: mine.length === 1 ? mine[0] : null, listed: true });
 
     if (mine.length > 1) {
         return interaction.editReply({
             content: 'Which alliance is this for?',
-            components: [new ActionRowBuilder().addComponents(
-                new StringSelectMenuBuilder().setCustomId(`rr_pick_${type}`).setPlaceholder('Pick your alliance')
-                    .addOptions(mine.slice(0, 25).map((a, i) => ({ label: clip(a.groupName, 100), value: String(i) }))))]
+            components: allianceDropdowns(type, mine)
         });
     }
 
@@ -674,7 +702,7 @@ async function handleInteraction(interaction, client) {
 
     // ── Requester picked which alliance ──
     if (id.startsWith('rr_pick_')) {
-        const type = id.replace('rr_pick_', '');
+        const type = id.replace('rr_pick_', '').split('_')[0];
         const draft = requestDrafts.get(uid);
         const chosen = draft?.alliances?.[Number(interaction.values[0])];
         if (!chosen) return interaction.update({ content: '⏳ This form expired — please press the button in the channel again.', embeds: [], components: [] });
@@ -736,7 +764,7 @@ async function handleInteraction(interaction, client) {
             if (!a) return interaction.editReply('⏳ This form expired — please press the button in the channel again.');
             const preferred = interaction.fields.getTextInputValue('preferred')?.trim();
             const result = await createRequest(client, {
-                type: 'team', groupName: a.groupName, registered: true, requesterId: uid, count: 1,
+                type: 'team', groupName: a.groupName, registered: true, requesterIsRep: draft.listed !== false, requesterId: uid, count: 1,
                 discordLink: linkOrNA(a.discordLink), robloxLink: linkOrNA(a.robloxLink), allianceLink: linkOrNA(a.allianceServerLink),
                 reason: interaction.fields.getTextInputValue('reason').trim() + (preferred ? `\n**Preferred team:** ${preferred}` : '')
             });
@@ -749,10 +777,14 @@ async function handleInteraction(interaction, client) {
 
         let data;
         if (id === 'rr_m_form') {
+            const typed = interaction.fields.getTextInputValue('name').trim();
+            const match = (await Alliance.find({}, { groupName: 1 }).lean().catch(() => []))
+                .find(a => normalize(a.groupName) === normalize(typed));
             data = {
                 type: 'new',
-                groupName: interaction.fields.getTextInputValue('name').trim(),
-                registered: false,
+                groupName: match?.groupName || typed,
+                registered: !!match,
+                requesterIsRep: !match,
                 discordLink: linkOrNA(interaction.fields.getTextInputValue('discord')),
                 robloxLink: linkOrNA(interaction.fields.getTextInputValue('roblox')),
                 allianceLink: linkOrNA(interaction.fields.getTextInputValue('alliance'))
@@ -766,6 +798,7 @@ async function handleInteraction(interaction, client) {
                 type,
                 groupName: a.groupName,
                 registered: true,
+                requesterIsRep: draft.listed !== false,
                 discordLink: editing ? linkOrNA(interaction.fields.getTextInputValue('discord')) : linkOrNA(a.discordLink),
                 robloxLink: editing ? linkOrNA(interaction.fields.getTextInputValue('roblox')) : linkOrNA(a.robloxLink),
                 allianceLink: editing ? linkOrNA(interaction.fields.getTextInputValue('alliance')) : linkOrNA(a.allianceServerLink),
@@ -879,9 +912,9 @@ async function handleInteraction(interaction, client) {
                     .setTimestamp()],
                 components: confirmed ? [] : [joinedButton(reqId, repId)]
             });
-            if (!confirmed) {
-                await noteOnStaffMessage(client, req, `⚠️ **${req.groupName}** says <@${repId}> hasn't joined their server yet. The rep has been asked to check the links and try again.`);
-            }
+            await noteOnStaffMessage(client, req, confirmed
+                ? `🚪 <@${repId}> joined **${req.groupName}**'s server — confirmed by <@${uid}>.`
+                : `⚠️ **${req.groupName}** says <@${repId}> hasn't joined their server yet. The rep has been asked to check the links and try again.`);
             await teamLog(client, req, confirmed ? `🚪 Rep Joined — ${req.groupName}` : `⚠️ Rep Not Joined Yet — ${req.groupName}`,
                 confirmed ? `<@${repId}> joined their server (confirmed by <@${uid}>).` : `<@${repId}> said they joined, but <@${uid}> couldn't see them.`,
                 confirmed ? 0x2ECC71 : 0xE67E22);

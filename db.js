@@ -215,6 +215,7 @@ const repRequestSchema = new mongoose.Schema({
     requesterId:     { type: String, required: true },
     groupName:       { type: String, required: true },
     registered:      { type: Boolean, default: false },   // alliance exists in the bot
+    requesterIsRep:  { type: Boolean, default: true },    // false = picked the alliance from the full list (not a listed rep)
     discordLink:     { type: String, default: 'N/A' },
     robloxLink:      { type: String, default: 'N/A' },
     allianceLink:    { type: String, default: 'N/A' },
