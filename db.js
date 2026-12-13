@@ -223,6 +223,7 @@ const repRequestSchema = new mongoose.Schema({
     assigned:        [{ type: String }],
     replaced:        [{ type: String }],
     qa:              [{ askedBy: String, question: String, answer: String, askedAt: Date, answeredAt: Date }],
+    joins:           [{ repId: String, joinedAt: Date, status: String, respondedBy: String, respondedAt: Date }], // new rep says "I've joined" → alliance confirms
     declinedBy:      { type: String, default: null },
     declineReason:   { type: String, default: null },
     staffChannelId:  { type: String, default: null },

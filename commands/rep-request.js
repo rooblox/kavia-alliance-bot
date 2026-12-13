@@ -191,8 +191,9 @@ async function buildStaffMessage(req) {
         });
     }
 
-    embed.addFields({ name: '📌 Status', value: statusText, inline: false })
-        .setFooter({ text: `Request ID: ${req._id}` });
+    embed.addFields({ name: '📌 Status', value: statusText, inline: false });
+    if (req.joins?.length) embed.addFields({ name: '🚪 Joined Their Server?', value: clip(joinLines(req), 1024), inline: false });
+    embed.setFooter({ text: `Request ID: ${req._id}` });
 
     const components = closed ? [] : [new ActionRowBuilder().addComponents(
         ...(isTeam ? [] : [new ButtonBuilder().setCustomId(`rr_s_assign_${req._id}`).setLabel('✅ Assign Rep').setStyle(ButtonStyle.Success)]),
@@ -203,6 +204,65 @@ async function buildStaffMessage(req) {
     )];
 
     return { embeds: [embed], components };
+}
+
+// "Has the new rep joined their server?" lines
+function joinLines(req) {
+    return (req.joins || []).map(j => {
+        if (j.status === 'confirmed') return `✅ <@${j.repId}> joined — confirmed by <@${j.respondedBy}>`;
+        if (j.status === 'denied') return `❌ <@${j.repId}> said they joined, but <@${j.respondedBy}> couldn't see them`;
+        return `⏳ <@${j.repId}> says they joined — waiting for the alliance to confirm`;
+    }).join('\n');
+}
+
+// Buttons under the new rep's DM: "I've joined" + "a link doesn't work"
+function joinedButton(reqId, repId, label = null) {
+    return new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`rr_j_joined_${reqId}_${repId}`)
+            .setLabel(label || '✅ I\'ve Joined Their Server')
+            .setStyle(ButtonStyle.Success)
+            .setDisabled(!!label),
+        new ButtonBuilder().setCustomId(`rr_l_broken_${reqId}_${repId}`)
+            .setLabel('🔗 A Link Doesn\'t Work')
+            .setStyle(ButtonStyle.Secondary));
+}
+
+// Links: short code → field on the request / alliance + label
+const LINKS = {
+    d: { key: 'discord', reqField: 'discordLink', allianceField: 'discordLink', label: 'Discord invite' },
+    r: { key: 'roblox', reqField: 'robloxLink', allianceField: 'robloxLink', label: 'Roblox group' },
+    s: { key: 'alliance', reqField: 'allianceLink', allianceField: 'allianceServerLink', label: 'Alliance server' }
+};
+
+// Can this person answer for the alliance? (the requester, or any of that alliance's reps)
+async function canAnswerForAlliance(client, req, uid) {
+    if (uid === req.requesterId) return true;
+    if (!req.registered) return false;
+    const a = await Alliance.findOne({ groupName: req.groupName }).lean().catch(() => null);
+    if (!a) return false;
+    if ((a.theirRepIds || []).includes(uid)) return true;
+    const member = await (await getAllianceGuild(client))?.members.fetch(uid).catch(() => null);
+    return !!(a.repRoleId && member?.roles.cache.has(a.repRoleId));
+}
+
+// Send something to the alliance: DM the requester, or post in the alliance's channel if DMs are closed
+async function askAlliance(client, req, payload) {
+    if (await dmUser(client, req.requesterId, payload)) return true;
+    if (!req.allianceChannelId) return false;
+    const ch = await client.channels.fetch(req.allianceChannelId).catch(() => null);
+    return !!(ch && await ch.send(payload).catch(() => null));
+}
+
+async function noteOnStaffMessage(client, req, text) {
+    const ch = req.staffChannelId ? await client.channels.fetch(req.staffChannelId).catch(() => null) : null;
+    const msg = ch ? await ch.messages.fetch(req.staffMessageId).catch(() => null) : null;
+    if (msg) await msg.reply({ content: text, allowedMentions: { parse: [] } }).catch(() => {});
+}
+
+function confirmJoinButtons(reqId, repId) {
+    return new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`rr_j_yes_${reqId}_${repId}`).setLabel('✅ Yes, they\'re in').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`rr_j_no_${reqId}_${repId}`).setLabel('❌ I don\'t see them').setStyle(ButtonStyle.Danger));
 }
 
 // Status card in the alliance's own channel — what the alliance sees, updated live
@@ -229,7 +289,8 @@ function buildAllianceStatus(req) {
             ...(isTeam ? [] : [{ name: '👥 Reps', value: `${req.count}`, inline: true }]),
             { name: '🕒 Submitted', value: ts(req.createdAt), inline: true },
             ...(req.reason ? [{ name: '📝 Reason', value: clip(req.reason, 1024), inline: false }] : []),
-            { name: '📌 Status', value: status, inline: false }
+            { name: '📌 Status', value: status, inline: false },
+            ...(req.joins?.length ? [{ name: '🚪 Joined Your Server?', value: clip(joinLines(req), 1024), inline: false }] : [])
         )
         .setFooter({ text: 'This updates automatically • Kavià Café — Alliance Program' })
         .setTimestamp();
@@ -476,7 +537,7 @@ async function doAssign(client, req, newIds, removeIds, staffUser) {
                 .setTitle(`🤝 New Rep Assignment — ${req.groupName}`)
                 .setDescription(
                     `Hi <@${id}>! You've been assigned as a **Kavià Café rep** for **${req.groupName}**. 💜\n\n` +
-                    'Please join their server using the links below and introduce yourself.' +
+                    'Please join their server using the links below and introduce yourself.\nOnce you\'re in, press **✅ I\'ve Joined Their Server** so they can confirm.' +
                     (alliance?.welcomeChannelId ? `\nTheir channel in the alliance hub: <#${alliance.welcomeChannelId}>` : '')
                 )
                 .addFields(
@@ -488,7 +549,8 @@ async function doAssign(client, req, newIds, removeIds, staffUser) {
                 )
                 .setColor(COLOR)
                 .setFooter({ text: `Assigned by ${staffUser.tag} • Kavià Café — Alliance Program` })
-                .setTimestamp()]
+                .setTimestamp()],
+            components: [joinedButton(req._id, id)]
         });
         if (!sent) notes.push(`⚠️ Couldn't DM <@${id}> (DMs closed) — send them the links yourself.`);
     }
@@ -749,6 +811,173 @@ async function handleInteraction(interaction, client) {
             }).catch(() => {});
         }
         return interaction.editReply('✅ Thanks! Your answer was sent to Kavià staff.');
+    }
+
+    // ── New rep: "I've joined" → ask the alliance to confirm ──
+    if (id.startsWith('rr_j_')) {
+        const [, , action, reqId, repId] = id.split('_');
+        const req = await RepRequest.findById(reqId).catch(() => null);
+        if (!req) return interaction.reply({ content: '❌ This request couldn\'t be found.', ephemeral: true });
+
+        if (action === 'joined') {
+            if (uid !== repId) return interaction.reply({ content: '❌ This button is for the assigned rep.', ephemeral: true });
+            await interaction.update({ components: [joinedButton(reqId, repId, '⏳ Waiting for the alliance to confirm')] }).catch(() => {});
+
+            req.joins = (req.joins || []).filter(j => j.repId !== repId);
+            req.joins.push({ repId, joinedAt: new Date(), status: 'pending' });
+            req.markModified('joins');
+            await req.save();
+            await refreshStaffMessage(client, req);
+
+            const ask = {
+                embeds: [new EmbedBuilder()
+                    .setTitle(`🚪 Did Your New Kavià Rep Join? — ${req.groupName}`)
+                    .setDescription(`<@${repId}> says they've joined your server using the links you gave. Can you confirm they're in?`)
+                    .setColor(COLOR)
+                    .setFooter({ text: 'Kavià Café — Alliance Program' })
+                    .setTimestamp()],
+                components: [confirmJoinButtons(reqId, repId)]
+            };
+            const asked = await askAlliance(client, req, ask);
+            return interaction.followUp({
+                content: asked
+                    ? '✅ Thanks! The alliance has been asked to confirm you joined.'
+                    : '⚠️ Couldn\'t reach the alliance to confirm — staff have been notified on the request.',
+                ephemeral: true
+            }).catch(() => {});
+        }
+
+        if (action === 'yes' || action === 'no') {
+            // The requester, or any rep of that alliance, can answer
+            if (!(await canAnswerForAlliance(client, req, uid))) return interaction.reply({ content: '❌ Only the alliance that made this request can answer.', ephemeral: true });
+
+            const join = (req.joins || []).find(j => j.repId === repId);
+            if (!join) return interaction.reply({ content: '❌ Couldn\'t find this join to confirm.', ephemeral: true });
+            const confirmed = action === 'yes';
+            join.status = confirmed ? 'confirmed' : 'denied';
+            join.respondedBy = uid;
+            join.respondedAt = new Date();
+            req.markModified('joins');
+            await req.save();
+
+            await interaction.update({
+                embeds: [EmbedBuilder.from(interaction.message.embeds[0])
+                    .setColor(confirmed ? 0x2ECC71 : 0xE74C3C)
+                    .setFooter({ text: confirmed ? `Confirmed by ${interaction.user.tag}` : `Marked not joined by ${interaction.user.tag}` })],
+                components: []
+            }).catch(() => {});
+
+            await refreshStaffMessage(client, req);
+            await dmUser(client, repId, {
+                embeds: [new EmbedBuilder()
+                    .setTitle(confirmed ? '✅ Join Confirmed!' : '❌ They Can\'t See You Yet')
+                    .setDescription(confirmed
+                        ? `**${req.groupName}** confirmed you're in their server. You're all set — welcome aboard! 💜`
+                        : `**${req.groupName}** says they don't see you in their server yet. Please check the links, try joining again, then press the button below.`)
+                    .setColor(confirmed ? 0x2ECC71 : 0xE74C3C)
+                    .setFooter({ text: 'Kavià Café — Alliance Program' })
+                    .setTimestamp()],
+                components: confirmed ? [] : [joinedButton(reqId, repId)]
+            });
+            if (!confirmed) {
+                await noteOnStaffMessage(client, req, `⚠️ **${req.groupName}** says <@${repId}> hasn't joined their server yet. The rep has been asked to check the links and try again.`);
+            }
+            await teamLog(client, req, confirmed ? `🚪 Rep Joined — ${req.groupName}` : `⚠️ Rep Not Joined Yet — ${req.groupName}`,
+                confirmed ? `<@${repId}> joined their server (confirmed by <@${uid}>).` : `<@${repId}> said they joined, but <@${uid}> couldn't see them.`,
+                confirmed ? 0x2ECC71 : 0xE67E22);
+            return;
+        }
+        return;
+    }
+
+    // ── New rep: a link doesn't work → alliance sends a new one ──
+    if (id.startsWith('rr_l_')) {
+        const [, , action, reqId, repId, codes = ''] = id.split('_');
+
+        // Alliance pressed "Send New Links" → form with only the broken links (opens instantly)
+        if (action === 'fix') {
+            const modal = new ModalBuilder().setCustomId(`rr_l_fixm_${reqId}_${repId}_${codes}`).setTitle('Send New Links');
+            modal.addComponents(...codes.split('').filter(c => LINKS[c]).map(c =>
+                linkInput(LINKS[c].key, `New ${LINKS[c].label} link`)));
+            return interaction.showModal(modal);
+        }
+
+        const req = await RepRequest.findById(reqId).catch(() => null);
+        if (!req) return interaction.reply({ content: '❌ This request couldn\'t be found.', ephemeral: true });
+
+        // Rep pressed "A Link Doesn't Work" → pick which
+        if (action === 'broken') {
+            if (uid !== repId) return interaction.reply({ content: '❌ This button is for the assigned rep.', ephemeral: true });
+            return interaction.reply({
+                content: 'Which link doesn\'t work? The alliance will be asked to send a new one.',
+                components: [new ActionRowBuilder().addComponents(
+                    new StringSelectMenuBuilder().setCustomId(`rr_l_pick_${reqId}_${repId}`)
+                        .setPlaceholder('Pick the broken link(s)')
+                        .setMinValues(1).setMaxValues(3)
+                        .addOptions(Object.entries(LINKS).map(([code, l]) => ({
+                            label: l.label, value: code, description: clip(req[l.reqField] || 'N/A', 100)
+                        }))))],
+                ephemeral: true
+            });
+        }
+
+        if (action === 'pick') {
+            const picked = interaction.values.filter(c => LINKS[c]);
+            const names = picked.map(c => `**${LINKS[c].label}**`).join(', ');
+            await interaction.update({ content: '⏳ Asking the alliance for new links…', components: [] });
+            const asked = await askAlliance(client, req, {
+                embeds: [new EmbedBuilder()
+                    .setTitle(`🔗 Your New Rep Needs Updated Links — ${req.groupName}`)
+                    .setDescription(`<@${repId}> is trying to join your server, but these links don't work: ${names}.\n\nPress **🔗 Send New Links** below to send working ones.`)
+                    .setColor(0xE67E22)
+                    .setFooter({ text: 'Kavià Café — Alliance Program' })
+                    .setTimestamp()],
+                components: [new ActionRowBuilder().addComponents(
+                    new ButtonBuilder().setCustomId(`rr_l_fix_${reqId}_${repId}_${picked.join('')}`).setLabel('🔗 Send New Links').setStyle(ButtonStyle.Primary))]
+            });
+            await noteOnStaffMessage(client, req, `🔗 <@${repId}> reported broken link(s) for **${req.groupName}**: ${names}. ${asked ? 'The alliance has been asked for new ones.' : '⚠️ Couldn\'t reach the alliance — please get new links from them.'}`);
+            return interaction.editReply({
+                content: asked
+                    ? `✅ Asked **${req.groupName}** for a new ${names}. You'll get a DM with the new link${picked.length > 1 ? 's' : ''}.`
+                    : '⚠️ Couldn\'t reach the alliance. Staff have been told on the request.'
+            });
+        }
+
+        // Alliance submitted the new links
+        if (action === 'fixm') {
+            await interaction.deferReply({ ephemeral: true });
+            if (!(await canAnswerForAlliance(client, req, uid))) return interaction.editReply('❌ Only the alliance that made this request can send new links.');
+            const changed = [];
+            const allianceUpdate = {};
+            for (const c of codes.split('').filter(c => LINKS[c])) {
+                const value = linkOrNA(interaction.fields.getTextInputValue(LINKS[c].key));
+                req[LINKS[c].reqField] = value;
+                allianceUpdate[LINKS[c].allianceField] = value;
+                changed.push(c);
+            }
+            await req.save();
+            if (req.registered) await Alliance.updateOne({ groupName: req.groupName }, allianceUpdate).catch(() => {});
+            await refreshStaffMessage(client, req);
+
+            const sent = await dmUser(client, repId, {
+                embeds: [new EmbedBuilder()
+                    .setTitle(`🔗 New Links from ${req.groupName}`)
+                    .setDescription('Here are the updated links. Once you\'re in, press **✅ I\'ve Joined Their Server**.')
+                    .addFields(changed.map(c => ({ name: LINKS[c].label, value: clip(req[LINKS[c].reqField], 1024), inline: false })))
+                    .setColor(COLOR)
+                    .setFooter({ text: 'Kavià Café — Alliance Program' })
+                    .setTimestamp()],
+                components: [joinedButton(reqId, repId)]
+            });
+            await interaction.message?.edit?.({ components: [] })?.catch?.(() => {});
+            await noteOnStaffMessage(client, req, `🔗 **${req.groupName}** sent new link(s) to <@${repId}>: ${changed.map(c => `**${LINKS[c].label}**`).join(', ')}.`);
+            await teamLog(client, req, `🔗 Links Updated — ${req.groupName}`,
+                `New ${changed.map(c => LINKS[c].label).join(', ')} link(s) sent to <@${repId}> by <@${uid}>.`, 0x3498DB);
+            return interaction.editReply(sent
+                ? '✅ Thanks! The new links were sent to your rep and saved.'
+                : '⚠️ Links saved, but your rep has DMs closed — staff can pass them on.');
+        }
+        return;
     }
 
     // ── Staff buttons ──
