@@ -30,6 +30,43 @@ const COLOR                  = 0x9B59B6;
 const requestDrafts = new Map(); // userId → { type, alliances: [...], chosen }
 const assignDrafts  = new Map(); // `${staffId}:${requestId}` → { newIds, removeIds }
 
+let cachedClient = null; // set on each interaction; used for emoji lookups
+
+// ── Status emojis ──
+// Upload emojis with these names to any server the bot is in (animated ones work) and the bot uses them.
+// Until then it falls back to the normal emoji. Custom emojis show in text, not in embed titles.
+const STATUS_EMOJI = {
+    rep_pending:  '🟡', // open / waiting
+    rep_partial:  '🟠', // some reps assigned
+    rep_done:     '✅', // assigned / confirmed / moved
+    rep_declined: '❌', // declined / not joined
+    rep_info:     '❓', // staff asked a question
+    rep_waiting:  '⏳'  // waiting for the alliance to confirm
+};
+// Kavià's animated emojis (by ID) for each status
+const YELLOW = '1581483277779341354';
+const GREEN  = '1581483081993551933';
+const RED    = '1581483481303752905';
+const STATUS_EMOJI_ID = {
+    rep_pending: YELLOW, rep_partial: YELLOW, rep_waiting: YELLOW,
+    rep_done: GREEN,
+    rep_declined: RED
+};
+function em(name) {
+    const cache = cachedClient?.emojis?.cache;
+    // 1) an emoji uploaded with this exact name, 2) Kavià's animated emoji by ID, 3) the normal emoji
+    const custom = cache?.find(e => e.name === name) || (STATUS_EMOJI_ID[name] && cache?.get?.(STATUS_EMOJI_ID[name]));
+    return custom ? custom.toString() : STATUS_EMOJI[name];
+}
+
+// Link button to the support channel
+const SUPPORT_CHANNEL_ID = '1500552943999516813';
+function supportButton() {
+    const ch = cachedClient?.channels?.cache?.get?.(SUPPORT_CHANNEL_ID);
+    const url = ch?.url || `https://discord.com/channels/${ALLIANCE_GUILD_ID}/${SUPPORT_CHANNEL_ID}`;
+    return new ButtonBuilder().setLabel('💬 Go to Support').setStyle(ButtonStyle.Link).setURL(url);
+}
+
 // ── Helpers ──────────────────────────────────────────────────
 
 const ts = date => `<t:${Math.floor(new Date(date).getTime() / 1000)}:f>`;
@@ -115,6 +152,7 @@ function panelMessage() {
 
 // On startup: make sure #request-a-rep exists and has the panel
 async function ensurePanel(client) {
+    cachedClient = client;
     try {
         const guild = await getAllianceGuild(client);
         if (!guild) return;
@@ -166,14 +204,14 @@ async function buildStaffMessage(req) {
     const closed = isClosed(req.status);
 
     const statusText = {
-        open: '🟢 Open — waiting for a rep',
-        partial: `🟡 ${req.assigned.length} of ${req.count} assigned: ${req.assigned.map(id => `<@${id}>`).join(', ')}`,
-        assigned: `✅ Assigned: ${req.assigned.map(id => `<@${id}>`).join(', ')}`,
-        declined: `❌ Declined by <@${req.declinedBy}>\n> ${clip(req.declineReason, 900)}`,
-        moved: `✅ Moved to Team ${req.movedTo}`
+        open: `${em('rep_pending')} Open — waiting for a rep`,
+        partial: `${em('rep_partial')} ${req.assigned.length} of ${req.count} assigned: ${req.assigned.map(id => `<@${id}>`).join(', ')}`,
+        assigned: `${em('rep_done')} Assigned: ${req.assigned.map(id => `<@${id}>`).join(', ')}`,
+        declined: `${em('rep_declined')} Declined by <@${req.declinedBy}>\n> ${clip(req.declineReason, 900)}`,
+        moved: `${em('rep_done')} Moved to Team ${req.movedTo}`
     }[req.status];
 
-    const color = { open: isTeam ? 0x9B59B6 : isReplace ? 0x3498DB : 0x2ECC71, partial: 0xF1C40F, assigned: 0x95A5A6, declined: 0xE74C3C, moved: 0x95A5A6 }[req.status];
+    const color = { open: 0xF1C40F, partial: 0xE67E22, assigned: 0x95A5A6, declined: 0xE74C3C, moved: 0x95A5A6 }[req.status];
 
     const embed = new EmbedBuilder()
         .setTitle(`${isTeam ? '🔀 Team Change Request' : isReplace ? '🔄 Rep Replacement Request' : '📥 New Rep Request'} — ${clip(req.groupName, 200)}`)
@@ -231,9 +269,9 @@ async function buildStaffMessage(req) {
 // "Has the new rep joined their server?" lines
 function joinLines(req) {
     return (req.joins || []).map(j => {
-        if (j.status === 'confirmed') return `✅ <@${j.repId}> joined — confirmed by <@${j.respondedBy}>`;
-        if (j.status === 'denied') return `❌ <@${j.repId}> said they joined, but <@${j.respondedBy}> couldn't see them`;
-        return `⏳ <@${j.repId}> says they joined — waiting for the alliance to confirm`;
+        if (j.status === 'confirmed') return `${em('rep_done')} <@${j.repId}> joined — confirmed by <@${j.respondedBy}>`;
+        if (j.status === 'denied') return `${em('rep_declined')} <@${j.repId}> said they joined, but <@${j.respondedBy}> couldn't see them`;
+        return `${em('rep_waiting')} <@${j.repId}> says they joined — waiting for the alliance to confirm`;
     }).join('\n');
 }
 
@@ -294,14 +332,14 @@ function buildAllianceStatus(req) {
     const unanswered = (req.qa || []).some(q => !q.answer);
 
     const status = {
-        open: unanswered ? '❓ **Staff need more info** — check your DMs and press 💬 Reply.' : '⏳ **Pending** — Kavià staff will review it soon.',
-        partial: `🟡 **${req.assigned.length} of ${req.count} reps assigned** — ${req.assigned.map(id => `<@${id}>`).join(', ')}. Still finding the rest.`,
-        assigned: `✅ **Done!** Your new Kavià rep${req.assigned.length > 1 ? 's' : ''}: ${req.assigned.map(id => `<@${id}>`).join(', ')}`,
-        declined: `❌ **Declined**\n> ${clip(req.declineReason, 900)}`,
-        moved: `✅ **Done!** You've been moved to **Team ${req.movedTo}**.`
+        open: unanswered ? `${em('rep_info')} **Staff need more info** — check your DMs and press 💬 Reply.` : `${em('rep_pending')} **Pending** — Kavià staff will review it soon.`,
+        partial: `${em('rep_partial')} **${req.assigned.length} of ${req.count} reps assigned** — ${req.assigned.map(id => `<@${id}>`).join(', ')}. Still finding the rest.`,
+        assigned: `${em('rep_done')} **Done!** Your new Kavià rep${req.assigned.length > 1 ? 's' : ''}: ${req.assigned.map(id => `<@${id}>`).join(', ')}`,
+        declined: `${em('rep_declined')} **Declined**\n> ${clip(req.declineReason, 900)}`,
+        moved: `${em('rep_done')} **Done!** You've been moved to **Team ${req.movedTo}**.`
     }[req.status];
 
-    const color = { open: unanswered ? 0xF1C40F : COLOR, partial: 0xF1C40F, assigned: 0x2ECC71, declined: 0xE74C3C, moved: 0x2ECC71 }[req.status];
+    const color = { open: 0xF1C40F, partial: 0xE67E22, assigned: 0x2ECC71, declined: 0xE74C3C, moved: 0x2ECC71 }[req.status];
 
     const embed = new EmbedBuilder()
         .setTitle(`${title} — ${clip(req.groupName, 200)}`)
@@ -389,6 +427,21 @@ async function createRequest(client, data) {
     req.staffMessageId = msg.id;
     await req.save();
     await postAllianceStatus(client, req);
+
+    // Let the requester know it's in, whatever happens next
+    await dmUser(client, req.requesterId, {
+        embeds: [new EmbedBuilder()
+            .setTitle(`📨 Request Received — ${req.groupName}`)
+            .setDescription(
+                `${em('rep_pending')} **Pending** — Kavià staff will review your ${requestLabel(req.type)} request soon. We'll DM you as soon as there's an update.` +
+                (req.registered ? '' : '\n\nYour alliance isn\'t set up with us yet, so staff may reach out for a bit more info.') +
+                '\n\nQuestions in the meantime? Head to our support channel.'
+            )
+            .setColor(0xF1C40F)
+            .setFooter({ text: 'Kavià Café — Alliance Program' })
+            .setTimestamp()],
+        components: [new ActionRowBuilder().addComponents(supportButton())]
+    });
     return { ok: true, req };
 }
 
@@ -518,7 +571,6 @@ async function assignMessage(req, alliance, draft) {
     };
 }
 
-let cachedClient = null;
 async function getAllianceGuildFromCache() {
     return cachedClient ? getAllianceGuild(cachedClient) : null;
 }
@@ -612,7 +664,7 @@ async function doAssign(client, req, newIds, removeIds, staffUser) {
         embeds: [new EmbedBuilder()
             .setTitle('✅ Your Rep Request Was Filled!')
             .setDescription(
-                `${newIds.map(id => `<@${id}>`).join(' and ')} ${newIds.length > 1 ? 'have' : 'has'} been assigned as your Kavià rep${newIds.length > 1 ? 's' : ''} for **${req.groupName}**. ` +
+                `${em('rep_done')} ${newIds.map(id => `<@${id}>`).join(' and ')} ${newIds.length > 1 ? 'have' : 'has'} been assigned as your Kavià rep${newIds.length > 1 ? 's' : ''} for **${req.groupName}**. ` +
                 'They\'ll reach out and join your server soon. 💜' +
                 (req.status === 'partial' ? `\n\n(${req.count - req.assigned.length} more still to be assigned.)` : '')
             )
@@ -677,7 +729,7 @@ async function doMoveTeam(client, req, newTeam, staffUser) {
         await dmUser(client, req.requesterId, {
             embeds: [new EmbedBuilder()
                 .setTitle('✅ Team Change Done!')
-                .setDescription(`**${alliance.groupName}** has been moved to **Team ${newTeam}**. 💜`)
+                .setDescription(`${em('rep_done')} **${alliance.groupName}** has been moved to **Team ${newTeam}**. 💜`)
                 .setColor(0x2ECC71)
                 .setFooter({ text: 'Kavià Café — Alliance Program' })
                 .setTimestamp()]
@@ -1058,10 +1110,11 @@ async function handleInteraction(interaction, client) {
         const sent = await dmUser(client, req.requesterId, {
             embeds: [new EmbedBuilder()
                 .setTitle('❌ Rep Request Declined')
-                .setDescription(`Your ${requestLabel(req.type)} request for **${req.groupName}** was declined.\n\n**Reason:** ${clip(req.declineReason, 1500)}\n\nIf you have questions, please reach out to Kavià leadership.`)
+                .setDescription(`${em('rep_declined')} Your ${requestLabel(req.type)} request for **${req.groupName}** was declined.\n\n**Reason:** ${clip(req.declineReason, 1500)}\n\nHave questions? Press the button below to reach our support team.`)
                 .setColor(0xE74C3C)
                 .setFooter({ text: 'Kavià Café — Alliance Program' })
-                .setTimestamp()]
+                .setTimestamp()],
+            components: [new ActionRowBuilder().addComponents(supportButton())]
         });
         await teamLog(client, req, `❌ Rep Request Declined — ${req.groupName}`, `Declined by <@${uid}>\n**Reason:** ${clip(req.declineReason, 900)}`, 0xE74C3C);
         return interaction.editReply(`✅ Declined.${sent ? ' The alliance was told why.' : ' ⚠️ Couldn\'t DM the requester (DMs closed).'}`);
