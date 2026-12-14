@@ -133,4 +133,46 @@ async function postTeamLog(client, team, allianceName, embed) {
     }
 }
 
-module.exports = { postTeamLog, getOrCreateTeamLogChannel, getTeamMembers, TEAM_ROLE_MAP, TEAM_CATEGORY_MAP };
+const STAFF_ROLE_ID = '1417981534421520515';
+
+/**
+ * Team roles are for Kavià staff only. When an alliance moves to another team:
+ *  • its Kavià reps (ourRepIds) get the new team role; their old team role is removed only if
+ *    they aren't a Kavià rep for another alliance still on the old team
+ *  • the alliance's own reps (theirRepIds) never get team roles — any they have are removed
+ * Returns a short summary of what changed.
+ */
+async function moveTeamRoles(guild, alliance, oldTeam, newTeam) {
+    const { Alliance } = require('../db');
+    const all = await Alliance.find({}).lean().catch(() => []);
+    const oldRoleId = oldTeam ? TEAM_ROLE_MAP[oldTeam] : null;
+    const newRoleId = TEAM_ROLE_MAP[newTeam];
+    const teamRoleIds = Object.values(TEAM_ROLE_MAP);
+    let given = 0, removed = 0;
+
+    for (const id of alliance.ourRepIds || []) {
+        const member = await guild.members.fetch(id).catch(() => null);
+        if (!member) continue;
+        if (newRoleId && !member.roles.cache.has(newRoleId)) {
+            await member.roles.add(newRoleId, `Kavià rep for ${alliance.groupName} (moved to Team ${newTeam})`).then(() => given++).catch(console.error);
+        }
+        if (oldRoleId && oldRoleId !== newRoleId && member.roles.cache.has(oldRoleId)) {
+            const stillOnOldTeam = all.some(a =>
+                a.groupName !== alliance.groupName && a.team === oldTeam && (a.ourRepIds || []).includes(id));
+            if (!stillOnOldTeam) await member.roles.remove(oldRoleId, `No longer a Kavià rep on Team ${oldTeam}`).then(() => removed++).catch(console.error);
+        }
+    }
+
+    for (const id of alliance.theirRepIds || []) {
+        const member = await guild.members.fetch(id).catch(() => null);
+        if (!member || member.roles.cache.has(STAFF_ROLE_ID)) continue;
+        for (const roleId of teamRoleIds) {
+            if (member.roles.cache.has(roleId)) {
+                await member.roles.remove(roleId, 'Team roles are for Kavià staff only').then(() => removed++).catch(console.error);
+            }
+        }
+    }
+    return { given, removed };
+}
+
+module.exports = { postTeamLog, getOrCreateTeamLogChannel, getTeamMembers, moveTeamRoles, TEAM_ROLE_MAP, TEAM_CATEGORY_MAP };

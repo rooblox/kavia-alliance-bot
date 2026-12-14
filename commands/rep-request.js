@@ -5,7 +5,7 @@ const {
     AttachmentBuilder, ChannelType, PermissionFlagsBits
 } = require('discord.js');
 const { Alliance, RepRequest } = require('../db');
-const { postTeamLog, TEAM_ROLE_MAP, TEAM_CATEGORY_MAP } = require('../utils/teamLog');
+const { postTeamLog, moveTeamRoles, TEAM_ROLE_MAP, TEAM_CATEGORY_MAP } = require('../utils/teamLog');
 
 // ══════════════════════════════════════════════════════════════
 //  Rep requests
@@ -698,16 +698,8 @@ async function doMoveTeam(client, req, newTeam, staffUser) {
         if (ch) await ch.setParent(TEAM_CATEGORY_MAP[newTeam], { lockPermissions: false }).catch(console.error);
     }
 
-    const all = await Alliance.find({}).lean().catch(() => []);
-    for (const repId of alliance.theirRepIds || []) {
-        const member = await guild?.members.fetch(repId).catch(() => null);
-        if (!member) continue;
-        if (oldTeamRoleId && member.roles.cache.has(oldTeamRoleId)) {
-            const stillInOldTeam = all.some(a => a.groupName !== alliance.groupName && a.team === oldTeam && (a.theirRepIds || []).includes(repId));
-            if (!stillInOldTeam) await member.roles.remove(oldTeamRoleId).catch(console.error);
-        }
-        if (newTeamRoleId && !member.roles.cache.has(newTeamRoleId)) await member.roles.add(newTeamRoleId).catch(console.error);
-    }
+    // Kavià reps follow the alliance to the new team; their reps never get team roles
+    if (guild) await moveTeamRoles(guild, alliance, oldTeam, newTeam).catch(console.error);
 
     alliance.team = newTeam;
     alliance.markModified('team');
@@ -737,7 +729,7 @@ async function doMoveTeam(client, req, newTeam, staffUser) {
     }
 
     await refreshStaffMessage(client, req);
-    return `✅ Moved **${alliance.groupName}** to **Team ${newTeam}**. Their channel moved and their reps' team roles were updated.`;
+    return `✅ Moved **${alliance.groupName}** to **Team ${newTeam}**. Their channel moved and their Kavià reps got the Team ${newTeam} role.`;
 }
 
 // ── Interaction router (everything with an rr_ id) ───────────

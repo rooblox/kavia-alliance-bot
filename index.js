@@ -1,7 +1,7 @@
 require('dotenv').config();
 const fs = require('fs');
-const { Client, Collection, GatewayIntentBits, Partials, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, PermissionFlagsBits } = require('discord.js');
-const { connectDB, DisciplinePending, StrikePending, QotdSchedule, AwarenessSchedule, CheckinSession, TopostSession, TrainingInvite, ReminderState, RobloxGroupBlacklist } = require('./db');
+const { Client, Collection, GatewayIntentBits, Partials, REST, Routes, AuditLogEvent, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, PermissionFlagsBits } = require('discord.js');
+const { connectDB, Alliance, DisciplinePending, StrikePending, QotdSchedule, AwarenessSchedule, CheckinSession, TopostSession, TrainingInvite, ReminderState, RobloxGroupBlacklist } = require('./db');
 
 const ALLOWED_ROLE_ID = '1485100238715883720';
 const CLIENT_ID = process.env.CLIENT_ID;
@@ -296,6 +296,20 @@ async function ensureVerificationWelcome(client) {
     }
 }
 
+// Someone counts as verified if they have Allied Reps or the staff role
+function isActuallyVerified(member) {
+    return member.roles.cache.has(ALLIED_REPS_ROLE_ID) || member.roles.cache.has(STAFF_VERIFIED_ROLE_ID);
+}
+
+// Remove the Unverified role and stop their reminder pings
+async function clearUnverified(member, reason = 'Verified') {
+    if (member.roles.cache.has(UNVERIFIED_ROLE_ID)) {
+        await member.roles.remove(UNVERIFIED_ROLE_ID, reason).catch(err =>
+            console.error(`[verify] Couldn't remove Unverified from ${member.user?.tag || member.id}:`, err.message));
+    }
+    await ReminderState.deleteOne({ key: `verify_reminder_${member.id}` }).catch(() => {});
+}
+
 // 24-hour reminder loop — ping unverified members once per day, delete the ping after 30s
 // Reminder timestamps are stored in MongoDB so restarts never re-send early
 async function startVerificationReminderLoop(client) {
@@ -306,8 +320,13 @@ async function startVerificationReminderLoop(client) {
             if (!guild) return;
 
             await guild.members.fetch();
+            // Already verified (Allied Reps or staff role) but still has a leftover Unverified role → clean it up, don't ping
+            const leftovers = guild.members.cache.filter(m => !m.user.bot && isActuallyVerified(m) && m.roles.cache.has(UNVERIFIED_ROLE_ID));
+            for (const [, m] of leftovers) await clearUnverified(m, 'Already verified');
+            if (leftovers.size) console.log(`🧹 Removed leftover Unverified role from ${leftovers.size} verified member(s)`);
+
             const unverifiedMembers = guild.members.cache.filter(m =>
-                m.roles.cache.has(UNVERIFIED_ROLE_ID) && !m.user.bot
+                m.roles.cache.has(UNVERIFIED_ROLE_ID) && !m.user.bot && !isActuallyVerified(m)
             );
 
             if (unverifiedMembers.size === 0) return;
@@ -2755,6 +2774,7 @@ client.on('interactionCreate', async (interaction) => {
             if (existing) {
                 // Alliance exists — just verify the rep into it
                 await member.roles.add(ALLIED_REPS_ROLE_ID).catch(console.error);
+                await clearUnverified(member);
                 if (existing.repRoleId) await member.roles.add(existing.repRoleId).catch(console.error);
                 if (!existing.theirRepIds.includes(userId)) {
                     existing.theirRepIds.push(userId);
@@ -2801,6 +2821,7 @@ client.on('interactionCreate', async (interaction) => {
                 // Assign roles to the new rep
                 await member.roles.add(ALLIED_REPS_ROLE_ID).catch(console.error);
                 await member.roles.add(theirRole).catch(console.error);
+                await clearUnverified(member);
 
                 // Save alliance
                 await saveAlliance({
@@ -3269,14 +3290,128 @@ async function syncBotPermsRole(client) {
                 console.error(`[bot perms] Couldn't give role to ${member.user.tag}:`, err.message));
         }
         console.log(`✅ Bot perms role check: gave it to ${given} staff member(s)${missing.size > given ? `, ${missing.size - given} failed` : ''}`);
+
+        // Team roles are for Kavià staff only — take them off anyone else (e.g. alliance reps who got one by mistake)
+        const { TEAM_ROLE_MAP } = require('./utils/teamLog');
+        const teamRoleIds = Object.values(TEAM_ROLE_MAP);
+        let teamRemoved = 0;
+        const wrongTeam = guild.members.cache.filter(m =>
+            !m.user.bot &&
+            !m.roles.cache.has(STAFF_VERIFIED_ROLE_ID) &&
+            !m.roles.cache.has(BOT_PERMS_ROLE_ID) &&
+            !m.permissions.has(PermissionFlagsBits.Administrator) &&
+            teamRoleIds.some(id => m.roles.cache.has(id)));
+        for (const [, member] of wrongTeam) {
+            for (const id of teamRoleIds.filter(id => member.roles.cache.has(id))) {
+                await member.roles.remove(id, 'Team roles are for Kavià staff only').then(() => teamRemoved++).catch(err =>
+                    console.error(`[team roles] Couldn't remove from ${member.user.tag}:`, err.message));
+            }
+        }
+        console.log(`✅ Team role check: removed ${teamRemoved} team role(s) from ${wrongTeam.size} non-staff member(s)`);
     } catch (err) {
         console.error('[bot perms] Startup check failed:', err);
     }
 }
 
 // Whenever someone gets the staff role (verification or by hand), give them bot perms too
+// ── Alliance roles can only be given by the bot (verification) or the server owner ──
+// Anyone else who gives Allied Reps or an alliance's rep role by hand gets it reverted and reported.
+const ROLE_ALERT_CHANNEL_ID = '';  // ← channel for alerts (leave '' to only DM the owner)
+const UPPER_MGMT_ROLE_ID    = '';  // ← role to ping with the alert (optional)
+
+async function protectedRoleIds() {
+    const alliances = await Alliance.find({}, { repRoleId: 1 }).lean().catch(() => []);
+    return new Set([ALLIED_REPS_ROLE_ID, ...alliances.map(a => a.repRoleId).filter(Boolean)]);
+}
+
+// Who added these roles? Looks in the server's audit log (needs the bot to have "View Audit Log").
+async function findRoleGiver(guild, memberId, roleIds) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt) await new Promise(r => setTimeout(r, 1500)); // audit log can lag a moment
+        const logs = await guild.fetchAuditLogs({ type: AuditLogEvent.MemberRoleUpdate, limit: 10 }).catch(() => null);
+        const entry = logs?.entries.find(e =>
+            e.target?.id === memberId &&
+            Date.now() - e.createdTimestamp < 60_000 &&
+            e.changes?.some(c => c.key === '$add' && (c.new || []).some(r => roleIds.includes(r.id))));
+        if (entry) return entry.executor || null;
+    }
+    return null;
+}
+
+async function guardAllianceRoles(oldMember, newMember) {
+    if (oldMember.partial) return false; // can't tell what changed
+    const added = newMember.roles.cache.filter(r => !oldMember.roles.cache.has(r.id));
+    if (!added.size) return false;
+    const protectedIds = await protectedRoleIds();
+    const hits = added.filter(r => protectedIds.has(r.id));
+    if (!hits.size) return false;
+
+    const guild = newMember.guild;
+    const giver = await findRoleGiver(guild, newMember.id, [...hits.keys()]);
+    if (!giver) {
+        console.warn(`[role guard] Couldn't tell who gave ${hits.map(r => r.name).join(', ')} to ${newMember.user.tag} — left as is`);
+        return false;
+    }
+    if (giver.id === guild.client.user.id || giver.id === guild.ownerId) return false; // the bot or the owner
+
+    // Revert
+    for (const [, role] of hits) {
+        await newMember.roles.remove(role, `Given by hand by ${giver.tag} — alliance roles must go through verification`)
+            .catch(err => console.error(`[role guard] Couldn't remove ${role.name}:`, err.message));
+    }
+    console.log(`🚨 [role guard] ${giver.tag} gave ${hits.map(r => r.name).join(', ')} to ${newMember.user.tag} by hand — reverted`);
+
+    const embed = new EmbedBuilder()
+        .setTitle('🚨 Alliance Role Given By Hand — Reverted')
+        .setDescription('Alliance roles can only be given through the bot\'s verification. The role was removed automatically.')
+        .addFields(
+            { name: 'Given By', value: `<@${giver.id}> (${giver.tag})`, inline: true },
+            { name: 'Given To', value: `<@${newMember.id}> (${newMember.user.tag})`, inline: true },
+            { name: 'Role(s)', value: hits.map(r => `<@&${r.id}>`).join(', '), inline: false },
+            { name: 'When', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: true }
+        )
+        .setColor(0xE74C3C)
+        .setFooter({ text: 'Kavià Café — Role Guard' })
+        .setTimestamp();
+
+    if (ROLE_ALERT_CHANNEL_ID) {
+        const ch = await guild.client.channels.fetch(ROLE_ALERT_CHANNEL_ID).catch(() => null);
+        if (ch) await ch.send({
+            content: UPPER_MGMT_ROLE_ID ? `<@&${UPPER_MGMT_ROLE_ID}>` : undefined,
+            embeds: [embed],
+            allowedMentions: { roles: UPPER_MGMT_ROLE_ID ? [UPPER_MGMT_ROLE_ID] : [] }
+        }).catch(err => console.error('[role guard] Alert channel post failed:', err.message));
+    }
+    const owner = await guild.fetchOwner().catch(() => null);
+    if (owner) await owner.send({ embeds: [embed] }).catch(() => {});
+
+    // Let the staff member know why
+    const giverUser = await guild.client.users.fetch(giver.id).catch(() => null);
+    if (giverUser && !giverUser.bot) {
+        await giverUser.send({
+            embeds: [new EmbedBuilder()
+                .setTitle('⚠️ Alliance Role Removed')
+                .setDescription(
+                    `You gave ${hits.map(r => `**${r.name}**`).join(', ')} to **${newMember.user.tag}** by hand. ` +
+                    'Alliance roles can only be given through the bot\'s verification, so it was removed and leadership has been notified.\n\n' +
+                    'Please have them verify in the verification channel instead.'
+                )
+                .setColor(0xE67E22)
+                .setFooter({ text: 'Kavià Café — Role Guard' })
+                .setTimestamp()]
+        }).catch(() => {});
+    }
+    return true;
+}
+
 client.on('guildMemberUpdate', async (oldMember, newMember) => {
     if (newMember.guild.id !== ALLIANCE_GUILD_ID) return;
+    // Alliance roles given by hand → revert + report (and don't treat them as verified)
+    if (await guardAllianceRoles(oldMember, newMember).catch(err => { console.error('[role guard]', err); return false; })) return;
+    // Got Allied Reps or the staff role but still marked Unverified → they're verified now
+    if (isActuallyVerified(newMember) && newMember.roles.cache.has(UNVERIFIED_ROLE_ID)) {
+        await clearUnverified(newMember, 'Got a verified role');
+    }
     if (!newMember.roles.cache.has(STAFF_VERIFIED_ROLE_ID) || newMember.roles.cache.has(BOT_PERMS_ROLE_ID)) return;
     await newMember.roles.add(BOT_PERMS_ROLE_ID, 'Has staff role').catch(err =>
         console.error(`[bot perms] Couldn't give role to ${newMember.user.tag}:`, err.message));

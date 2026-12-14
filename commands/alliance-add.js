@@ -101,20 +101,15 @@ module.exports = {
                 reason: `Alliance role for ${groupName}`
             });
 
-            // ── Assign roles to their reps (alliance role + allied reps role + team role) ──
+            // ── Assign roles to their reps (alliance role + allied reps role) ──
+            // Team roles are for Kavià staff only — their reps see their channel through the alliance role.
             if (theirRep1) {
                 await theirRep1.roles.add(theirRole).catch(console.error);
                 await theirRep1.roles.add(ALLIED_REPS_ROLE_ID).catch(console.error);
-                if (teamRoleId && !theirRep1.roles.cache.has(teamRoleId)) {
-                    await theirRep1.roles.add(teamRoleId).catch(console.error);
-                }
             }
             if (theirRep2) {
                 await theirRep2.roles.add(theirRole).catch(console.error);
                 await theirRep2.roles.add(ALLIED_REPS_ROLE_ID).catch(console.error);
-                if (teamRoleId && !theirRep2.roles.cache.has(teamRoleId)) {
-                    await theirRep2.roles.add(teamRoleId).catch(console.error);
-                }
             }
 
             // ── Create channel ──

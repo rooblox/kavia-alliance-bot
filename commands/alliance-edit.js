@@ -222,28 +222,9 @@ module.exports = {
                     if (ch) await ch.setParent(newCategoryId, { lockPermissions: false }).catch(console.error);
                 }
 
-                // Swap team roles on all their reps
-                const theirRepIds = alliance.theirRepIds || [];
-                for (const repId of theirRepIds) {
-                    const member = await guild.members.fetch(repId).catch(() => null);
-                    if (!member) continue;
-                    if (oldTeamRoleId && member.roles.cache.has(oldTeamRoleId)) {
-                        // Check if they're in another alliance in the old team before removing
-                        const { loadAlliances } = require('../utils/allianceStorage');
-                        const allAlliances = await loadAlliances().catch(() => []);
-                        const stillInOldTeam = allAlliances.some(a =>
-                            a.groupName !== groupName &&
-                            a.team === alliance.team &&
-                            (a.theirRepIds || []).includes(repId)
-                        );
-                        if (!stillInOldTeam) {
-                            await member.roles.remove(oldTeamRoleId).catch(console.error);
-                        }
-                    }
-                    if (newTeamRoleId && !member.roles.cache.has(newTeamRoleId)) {
-                        await member.roles.add(newTeamRoleId).catch(console.error);
-                    }
-                }
+                // Team roles: Kavià reps follow the alliance to the new team; their reps never get team roles
+                const { moveTeamRoles } = require('../utils/teamLog');
+                await moveTeamRoles(guild, alliance, alliance.team, newTeam).catch(console.error);
 
                 alliance.team = newTeam;
                 alliance.markModified('team');
