@@ -758,7 +758,7 @@ client.once('ready', async () => {
     startBannerDailyRefresh(client);
     startVerificationReminderLoop(client);
     startBlacklistWatchLoop(client);
-    // Give bot perms to anyone with the staff role who's missing it.
+    // Team role cleanup (needs the member list).
     // Wait a minute so it doesn't fetch the member list at the same time as the team roster (Discord rate-limits that).
     setTimeout(() => syncBotPermsRole(client), 60 * 1000);
     client.commands.get('pay-calculate')?.startFollowUpLoop?.(client); // 2-week "not in group long enough" reminders
@@ -3282,14 +3282,8 @@ async function syncBotPermsRole(client) {
                 await new Promise(r => setTimeout(r, (wait + 2) * 1000));
             }
         }
-        const missing = guild.members.cache.filter(m =>
-            !m.user.bot && m.roles.cache.has(STAFF_VERIFIED_ROLE_ID) && !m.roles.cache.has(BOT_PERMS_ROLE_ID));
-        let given = 0;
-        for (const [, member] of missing) {
-            await member.roles.add(BOT_PERMS_ROLE_ID, 'Has staff role').then(() => given++).catch(err =>
-                console.error(`[bot perms] Couldn't give role to ${member.user.tag}:`, err.message));
-        }
-        console.log(`✅ Bot perms role check: gave it to ${given} staff member(s)${missing.size > given ? `, ${missing.size - given} failed` : ''}`);
+        // (Bot perms is no longer handed out here — it's only given when someone first gets the staff role,
+        //  so staff can remove it from people who shouldn't have it and it stays removed.)
 
         // Team roles are for Kavià staff only — take them off anyone else (e.g. alliance reps who got one by mistake)
         const { TEAM_ROLE_MAP } = require('./utils/teamLog');
@@ -3412,8 +3406,12 @@ client.on('guildMemberUpdate', async (oldMember, newMember) => {
     if (isActuallyVerified(newMember) && newMember.roles.cache.has(UNVERIFIED_ROLE_ID)) {
         await clearUnverified(newMember, 'Got a verified role');
     }
-    if (!newMember.roles.cache.has(STAFF_VERIFIED_ROLE_ID) || newMember.roles.cache.has(BOT_PERMS_ROLE_ID)) return;
-    await newMember.roles.add(BOT_PERMS_ROLE_ID, 'Has staff role').catch(err =>
+    // Give bot perms only at the moment someone first gets the staff role.
+    // If staff remove bot perms later, it stays removed.
+    const justGotStaffRole = !oldMember.partial &&
+        !oldMember.roles.cache.has(STAFF_VERIFIED_ROLE_ID) && newMember.roles.cache.has(STAFF_VERIFIED_ROLE_ID);
+    if (!justGotStaffRole || newMember.roles.cache.has(BOT_PERMS_ROLE_ID)) return;
+    await newMember.roles.add(BOT_PERMS_ROLE_ID, 'Just got the staff role').catch(err =>
         console.error(`[bot perms] Couldn't give role to ${newMember.user.tag}:`, err.message));
 });
 
