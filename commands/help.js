@@ -7,7 +7,7 @@ const {
 // Commands not listed here still appear automatically under "Other".
 const CATEGORIES = [
     { key: 'alliances', name: '🤝 Alliances', commands: ['alliance-add', 'alliance-edit', 'alliance-list', 'alliance-list-post', 'alliance-stats', 'alliance-history', 'alliance-notes', 'migrate-to-teams', 'sendteamlinks'] },
-    { key: 'reps', name: '👥 Reps', commands: ['rep-lookup', 'rep-request', 'rep-swap', 'rep-retire', 'role-sync'] },
+    { key: 'reps', name: '👥 Reps', commands: ['rep-lookup', 'rep-request', 'rep-swap', 'rep-retire', 'role-sync', 'manual-verify'] },
     { key: 'discipline', name: '⚖️ Discipline & Safety', commands: ['alliance-discipline', 'alliance-strikes', 'warn', 'blacklist-check', 'roblox-group-blacklist', 'audit-log'] },
     { key: 'checkins', name: '📋 Check-ins & Messaging', commands: ['checkin', 'topost', 'sendall', 'sendsome', 'message', 'dm', 'event-request'] },
     { key: 'content', name: '📅 QOTD & Awareness', commands: ['qotd', 'qotd-remove', 'awareness'] },

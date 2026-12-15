@@ -3394,7 +3394,7 @@ async function guardAllianceRoles(oldMember, newMember) {
                 .setDescription(
                     `You gave ${hits.map(r => `**${r.name}**`).join(', ')} to **${newMember.user.tag}** by hand. ` +
                     'Alliance roles can only be given through the bot\'s verification, so it was removed and leadership has been notified.\n\n' +
-                    'Please have them verify in the verification channel instead.'
+                    'Please have them verify in the verification channel instead. If the bot missed them, use **/manual-verify** — it gives the roles properly and logs it.'
                 )
                 .setColor(0xE67E22)
                 .setFooter({ text: 'Kavià Café — Role Guard' })
