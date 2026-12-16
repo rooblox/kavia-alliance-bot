@@ -3,7 +3,7 @@ const fs = require('fs');
 const { Client, Collection, GatewayIntentBits, Partials, REST, Routes, AuditLogEvent, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, PermissionFlagsBits } = require('discord.js');
 const { connectDB, Alliance, DisciplinePending, StrikePending, QotdSchedule, AwarenessSchedule, CheckinSession, TopostSession, TrainingInvite, ReminderState, RobloxGroupBlacklist } = require('./db');
 
-const ALLOWED_ROLE_ID = '1485100238715883720';
+const perms = require('./utils/perms'); // Staff Perms / Leadership Perms roles
 const CLIENT_ID = process.env.CLIENT_ID;
 const LOG_CHANNEL_ID = '1462580398935642144';
 const DISCIPLINE_LOG_CHANNEL_ID = '1456389041770467370';
@@ -15,7 +15,14 @@ const ALLIED_REPS_ROLE_ID = '1417866883750957188';
 const ALLIANCE_GUILD_ID = '1385081586285940796';
 // Anyone with the staff role in the alliance server also gets the "bot perms" role (staff command access)
 const STAFF_VERIFIED_ROLE_ID = '1417981534421520515';
-const BOT_PERMS_ROLE_ID = '1485100238715883720';
+// Commands staff (Staff Perms / [PR] | Staff Role) can use. Everything else needs Leadership Perms.
+const STAFF_COMMANDS = new Set([
+    'help', 'ping', 'status',
+    'alliance-list', 'alliance-history', 'alliance-strikes', 'alliance-stats', 'alliance-notes', 'audit-log', 'health-check',
+    'rep-lookup', 'rep-request', 'blacklist-check', 'manual-verify',
+    'qotd', 'awareness', 'event-request', 'leaderboard',
+    'starttraining', 'endtraining', 'trainingstatus'
+]);
 const UNVERIFIED_ROLE_ID = '1571285634264604802';
 const KAVIA_DISCORD = 'https://discord.gg/rMtv4smu36';
 const KAVIA_ROBLOX = 'https://www.roblox.com/communities/13827902/Kavi-Cafe#!/about';
@@ -497,7 +504,7 @@ async function handleVerificationPass(interaction, client, userId, messageId, al
 
     if (verifyLogChannel) {
         await verifyLogChannel.send({
-            content: `<@&${ALLOWED_ROLE_ID}>`,
+            content: `<@&${perms.staffPermsId()}>`,
             embeds: [new EmbedBuilder()
                 .setTitle(isNotFound ? '⚠️ Verification — Alliance Not Found' : '📋 New Verification Submission')
                 .setColor(isNotFound ? 'Yellow' : 0x9B59B6)
@@ -514,7 +521,7 @@ async function handleVerificationPass(interaction, client, userId, messageId, al
                 .setFooter({ text: isNotFound ? 'Kavià Café — Please select the correct alliance below to assign roles' : 'Kavià Café — Alliance Hub Verification • Accepting will auto-assign all roles' })
                 .setTimestamp()],
             components,
-            allowedMentions: { roles: [ALLOWED_ROLE_ID] }
+            allowedMentions: { roles: [perms.staffPermsId()] }
         });
     }
 
@@ -688,7 +695,7 @@ client.once('ready', async () => {
 
                     // Post the staff confirmation embed
                     const row = checkinCmd.buildReviewRow(channelId);
-                    const CATCHUP_STAFF_ROLE_ID = '1485100238715883720';
+                    const CATCHUP_STAFF_ROLE_ID = perms.leadershipPermsId();
                     await channel.send({
                         content: `<@&${CATCHUP_STAFF_ROLE_ID}>`,
                         embeds: [new EmbedBuilder()
@@ -753,6 +760,7 @@ client.once('ready', async () => {
         await deployToGuild(guild.id);
     }
 
+    await perms.setupPermRoles(client);       // Staff Perms + Leadership Perms roles (creates them if missing)
     await ensureVerificationWelcome(client);  // creates channel, posts merged banner+verify message
     await client.commands.get('rep-request')?.ensurePanel?.(client); // #request-a-rep channel + panel
     startBannerDailyRefresh(client);
@@ -1310,11 +1318,18 @@ if (!ALLOWED_GUILD_IDS.includes(interaction.guildId)) {
         return interaction.reply({ content: '❌ This bot is not authorized for this server.', ephemeral: true });
     }
 
-    const role = interaction.guild?.roles.cache.get(ALLOWED_ROLE_ID);
-    if (role) {
+    // ── Two permission tiers ──
+    // Staff (bot perms / staff role) → only STAFF_COMMANDS. Leadership (leadership roles / Administrator) → everything.
+    const tiersApply = interaction.guildId === ALLIANCE_GUILD_ID;
+    if (tiersApply) {
         const member = interaction.member;
-        if (!member?.roles.cache.has(ALLOWED_ROLE_ID)) {
+        const isLeadership = perms.isLeadership(member);
+        const isStaff = perms.isStaff(member);
+        if (!isStaff) {
             return interaction.reply({ content: '❌ You do not have permission to use this command.', ephemeral: true });
+        }
+        if (!isLeadership && !STAFF_COMMANDS.has(interaction.commandName)) {
+            return interaction.reply({ content: '❌ This command needs **Leadership Perms**.', ephemeral: true });
         }
     }
 
@@ -2023,7 +2038,7 @@ client.on('interactionCreate', async (interaction) => {
 
             if (isStaffVerification) {
                 await member.roles.add(STAFF_VERIFIED_ROLE_ID).catch(console.error);
-                await member.roles.add(BOT_PERMS_ROLE_ID).catch(console.error);
+                if (perms.staffPermsId()) await member.roles.add(perms.staffPermsId()).catch(console.error);
             } else {
                 // Give Allied Reps role
                 await member.roles.add(ALLIED_REPS_ROLE_ID).catch(console.error);
@@ -3091,10 +3106,10 @@ client.on('messageCreate', async (message) => {
             }
 
             await verifyLogChannel.send({
-                content: `<@&${ALLOWED_ROLE_ID}>`,
+                content: `<@&${perms.staffPermsId()}>`,
                 embeds: [embed],
                 components,
-                allowedMentions: { roles: [ALLOWED_ROLE_ID] }
+                allowedMentions: { roles: [perms.staffPermsId()] }
             });
 
             // Store in pendingVerifications for accept/deny handlers
@@ -3282,6 +3297,9 @@ async function syncBotPermsRole(client) {
                 await new Promise(r => setTimeout(r, (wait + 2) * 1000));
             }
         }
+        // One time: move everyone from bot perms → Staff Perms, leadership → Leadership Perms, then delete bot perms
+        await perms.migrateOldBotPerms(guild).catch(err => console.error('[perms] Migration failed:', err));
+
         // (Bot perms is no longer handed out here — it's only given when someone first gets the staff role,
         //  so staff can remove it from people who shouldn't have it and it stays removed.)
 
@@ -3292,7 +3310,7 @@ async function syncBotPermsRole(client) {
         const wrongTeam = guild.members.cache.filter(m =>
             !m.user.bot &&
             !m.roles.cache.has(STAFF_VERIFIED_ROLE_ID) &&
-            !m.roles.cache.has(BOT_PERMS_ROLE_ID) &&
+            !perms.isStaff(m) &&
             !m.permissions.has(PermissionFlagsBits.Administrator) &&
             teamRoleIds.some(id => m.roles.cache.has(id)));
         for (const [, member] of wrongTeam) {
@@ -3332,6 +3350,73 @@ async function findRoleGiver(guild, memberId, roleIds) {
     return null;
 }
 
+// Alert for a reverted role: post in the alert channel (if set), DM the owner, and tell the person who gave it
+async function sendRoleGuardAlert(guild, giver, member, roles, { title, why, dmGiver }) {
+    const embed = new EmbedBuilder()
+        .setTitle(title)
+        .setDescription(why)
+        .addFields(
+            { name: 'Given By', value: `<@${giver.id}> (${giver.tag})`, inline: true },
+            { name: 'Given To', value: `<@${member.id}> (${member.user.tag})`, inline: true },
+            { name: 'Role(s)', value: roles.map(r => `<@&${r.id}>`).join(', '), inline: false },
+            { name: 'When', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: true }
+        )
+        .setColor(0xE74C3C)
+        .setFooter({ text: 'Kavià Café — Role Guard' })
+        .setTimestamp();
+
+    if (ROLE_ALERT_CHANNEL_ID) {
+        const ch = await guild.client.channels.fetch(ROLE_ALERT_CHANNEL_ID).catch(() => null);
+        if (ch) await ch.send({
+            content: UPPER_MGMT_ROLE_ID ? `<@&${UPPER_MGMT_ROLE_ID}>` : undefined,
+            embeds: [embed],
+            allowedMentions: { roles: UPPER_MGMT_ROLE_ID ? [UPPER_MGMT_ROLE_ID] : [] }
+        }).catch(err => console.error('[role guard] Alert channel post failed:', err.message));
+    }
+    const owner = await guild.fetchOwner().catch(() => null);
+    if (owner) await owner.send({ embeds: [embed] }).catch(() => {});
+
+    const giverUser = await guild.client.users.fetch(giver.id).catch(() => null);
+    if (giverUser && !giverUser.bot) {
+        await giverUser.send({
+            embeds: [new EmbedBuilder()
+                .setTitle('⚠️ Role Removed')
+                .setDescription(`You gave ${roles.map(r => `**${r.name}**`).join(', ')} to **${member.user.tag}** by hand. ${dmGiver}`)
+                .setColor(0xE67E22)
+                .setFooter({ text: 'Kavià Café — Role Guard' })
+                .setTimestamp()]
+        }).catch(() => {});
+    }
+}
+
+// Only the bot, the server owner, or someone with an ownership role can give Leadership Perms
+async function guardLeadershipPerms(oldMember, newMember) {
+    const leadershipId = perms.leadershipPermsId();
+    if (!leadershipId || oldMember.partial) return false;
+    if (oldMember.roles.cache.has(leadershipId) || !newMember.roles.cache.has(leadershipId)) return false;
+
+    const guild = newMember.guild;
+    const giver = await findRoleGiver(guild, newMember.id, [leadershipId]);
+    if (!giver) {
+        console.warn(`[role guard] Couldn't tell who gave Leadership Perms to ${newMember.user.tag} — left as is`);
+        return false;
+    }
+    if (giver.id === guild.client.user.id || giver.id === guild.ownerId) return false;
+    const giverMember = await guild.members.fetch(giver.id).catch(() => null);
+    if (perms.isOwnership(giverMember)) return false;
+
+    const role = newMember.roles.cache.get(leadershipId);
+    await newMember.roles.remove(leadershipId, `Given by ${giver.tag} — only ownership can give Leadership Perms`)
+        .catch(err => console.error('[role guard] Couldn\'t remove Leadership Perms:', err.message));
+    console.log(`🚨 [role guard] ${giver.tag} gave Leadership Perms to ${newMember.user.tag} — reverted (not ownership)`);
+    await sendRoleGuardAlert(guild, giver, newMember, [role], {
+        title: '🚨 Leadership Perms Given Without Permission — Reverted',
+        why: 'Only ownership can give out Leadership Perms. The role was removed automatically.',
+        dmGiver: 'Only ownership can give out **Leadership Perms**, so it was removed and ownership has been notified.'
+    });
+    return true;
+}
+
 async function guardAllianceRoles(oldMember, newMember) {
     if (oldMember.partial) return false; // can't tell what changed
     const added = newMember.roles.cache.filter(r => !oldMember.roles.cache.has(r.id));
@@ -3355,63 +3440,32 @@ async function guardAllianceRoles(oldMember, newMember) {
     }
     console.log(`🚨 [role guard] ${giver.tag} gave ${hits.map(r => r.name).join(', ')} to ${newMember.user.tag} by hand — reverted`);
 
-    const embed = new EmbedBuilder()
-        .setTitle('🚨 Alliance Role Given By Hand — Reverted')
-        .setDescription('Alliance roles can only be given through the bot\'s verification. The role was removed automatically.')
-        .addFields(
-            { name: 'Given By', value: `<@${giver.id}> (${giver.tag})`, inline: true },
-            { name: 'Given To', value: `<@${newMember.id}> (${newMember.user.tag})`, inline: true },
-            { name: 'Role(s)', value: hits.map(r => `<@&${r.id}>`).join(', '), inline: false },
-            { name: 'When', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: true }
-        )
-        .setColor(0xE74C3C)
-        .setFooter({ text: 'Kavià Café — Role Guard' })
-        .setTimestamp();
-
-    if (ROLE_ALERT_CHANNEL_ID) {
-        const ch = await guild.client.channels.fetch(ROLE_ALERT_CHANNEL_ID).catch(() => null);
-        if (ch) await ch.send({
-            content: UPPER_MGMT_ROLE_ID ? `<@&${UPPER_MGMT_ROLE_ID}>` : undefined,
-            embeds: [embed],
-            allowedMentions: { roles: UPPER_MGMT_ROLE_ID ? [UPPER_MGMT_ROLE_ID] : [] }
-        }).catch(err => console.error('[role guard] Alert channel post failed:', err.message));
-    }
-    const owner = await guild.fetchOwner().catch(() => null);
-    if (owner) await owner.send({ embeds: [embed] }).catch(() => {});
-
-    // Let the staff member know why
-    const giverUser = await guild.client.users.fetch(giver.id).catch(() => null);
-    if (giverUser && !giverUser.bot) {
-        await giverUser.send({
-            embeds: [new EmbedBuilder()
-                .setTitle('⚠️ Alliance Role Removed')
-                .setDescription(
-                    `You gave ${hits.map(r => `**${r.name}**`).join(', ')} to **${newMember.user.tag}** by hand. ` +
-                    'Alliance roles can only be given through the bot\'s verification, so it was removed and leadership has been notified.\n\n' +
-                    'Please have them verify in the verification channel instead. If the bot missed them, use **/manual-verify** — it gives the roles properly and logs it.'
-                )
-                .setColor(0xE67E22)
-                .setFooter({ text: 'Kavià Café — Role Guard' })
-                .setTimestamp()]
-        }).catch(() => {});
-    }
+    await sendRoleGuardAlert(guild, giver, newMember, hits, {
+        title: '🚨 Alliance Role Given By Hand — Reverted',
+        why: 'Alliance roles can only be given through the bot\'s verification. The role was removed automatically.',
+        dmGiver: 'Alliance roles can only be given through the bot\'s verification, so it was removed and leadership has been notified.\n\n' +
+            'Please have them verify in the verification channel instead. If the bot missed them, use **/manual-verify** — it gives the roles properly and logs it.'
+    });
     return true;
 }
 
 client.on('guildMemberUpdate', async (oldMember, newMember) => {
     if (newMember.guild.id !== ALLIANCE_GUILD_ID) return;
+    // Leadership Perms given by someone who isn't ownership → revert + report
+    await guardLeadershipPerms(oldMember, newMember).catch(err => console.error('[role guard]', err));
     // Alliance roles given by hand → revert + report (and don't treat them as verified)
     if (await guardAllianceRoles(oldMember, newMember).catch(err => { console.error('[role guard]', err); return false; })) return;
     // Got Allied Reps or the staff role but still marked Unverified → they're verified now
     if (isActuallyVerified(newMember) && newMember.roles.cache.has(UNVERIFIED_ROLE_ID)) {
         await clearUnverified(newMember, 'Got a verified role');
     }
-    // Give bot perms only at the moment someone first gets the staff role.
-    // If staff remove bot perms later, it stays removed.
+    // Give Staff Perms only at the moment someone first gets the staff role.
+    // If it's removed later, it stays removed.
     const justGotStaffRole = !oldMember.partial &&
         !oldMember.roles.cache.has(STAFF_VERIFIED_ROLE_ID) && newMember.roles.cache.has(STAFF_VERIFIED_ROLE_ID);
-    if (!justGotStaffRole || newMember.roles.cache.has(BOT_PERMS_ROLE_ID)) return;
-    await newMember.roles.add(BOT_PERMS_ROLE_ID, 'Just got the staff role').catch(err =>
+    const staffPermsId = perms.staffPermsId();
+    if (!justGotStaffRole || !staffPermsId || newMember.roles.cache.has(staffPermsId)) return;
+    await newMember.roles.add(staffPermsId, 'Just got the staff role').catch(err =>
         console.error(`[bot perms] Couldn't give role to ${newMember.user.tag}:`, err.message));
 });
 

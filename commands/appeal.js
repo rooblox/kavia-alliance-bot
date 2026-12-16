@@ -2,7 +2,7 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder
 const { findAlliance, saveAlliance } = require('../utils/allianceStorage');
 
 const APPEAL_LOG_CHANNEL_ID = '1507114345723727945';
-const STAFF_ROLE_ID = '1485100238715883720';
+const perms = require('../utils/perms'); // Staff Perms / Leadership Perms roles
 const ALLIED_REPS_ROLE_ID = '1417866883750957188';
 const STRIKE_1_ROLE_ID = '1433165486258127062';
 const STRIKE_2_ROLE_ID = '1433165562531545141';
@@ -327,7 +327,7 @@ module.exports = {
                 );
 
                 await appealLogChannel.send({
-                    content: `<@&${STAFF_ROLE_ID}>`,
+                    content: `<@&${perms.leadershipPermsId()}>`,
                     embeds: [new EmbedBuilder()
                         .setTitle('📋 New Alliance Appeal Submitted')
                         .setColor(0x9B59B6)
@@ -343,7 +343,7 @@ module.exports = {
                         .setFooter({ text: 'Kavià Café — Appeals System' })
                         .setTimestamp()],
                     components: [row],
-                    allowedMentions: { roles: [STAFF_ROLE_ID] }
+                    allowedMentions: { roles: [perms.leadershipPermsId()] }
                 });
             }
 
@@ -479,7 +479,7 @@ module.exports = {
                 );
 
                 await appealLogChannel.send({
-                    content: `<@&${STAFF_ROLE_ID}> 🔄 **Resubmitted Appeal**`,
+                    content: `<@&${perms.leadershipPermsId()}> 🔄 **Resubmitted Appeal**`,
                     embeds: [new EmbedBuilder()
                         .setTitle('📋 Alliance Appeal — Resubmitted')
                         .setColor(0x9B59B6)
@@ -495,7 +495,7 @@ module.exports = {
                         .setFooter({ text: 'Kavià Café — Appeals System (Resubmission)' })
                         .setTimestamp()],
                     components: [row],
-                    allowedMentions: { roles: [STAFF_ROLE_ID] }
+                    allowedMentions: { roles: [perms.leadershipPermsId()] }
                 });
             }
 

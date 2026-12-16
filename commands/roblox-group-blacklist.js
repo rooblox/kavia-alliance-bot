@@ -12,7 +12,7 @@ const {
 const { RobloxGroupBlacklist } = require('../db');
 const axios = require('axios');
 
-const ALLOWED_ROLE_ID   = '1485100238715883720';
+const perms = require('../utils/perms'); // Staff Perms / Leadership Perms roles
 const LOG_CHANNEL_ID    = '1462580398935642144';
 const ALLIANCE_GUILD_ID = '1385081586285940796';
 
@@ -57,7 +57,7 @@ module.exports = {
     async execute(interaction, client) {
         // Staff-only
         const member = interaction.member;
-        if (!member.roles.cache.has(ALLOWED_ROLE_ID) && !member.permissions.has(PermissionFlagsBits.Administrator)) {
+        if (!perms.isLeadership(member)) {
             return interaction.reply({ content: '❌ You do not have permission to use this command.', ephemeral: true });
         }
 

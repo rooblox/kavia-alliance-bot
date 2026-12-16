@@ -13,7 +13,7 @@ const {
 
 const LOG_CHANNEL_ID           = '1485119755206791289';
 const AGE_VERIFY_LOG_CHANNEL_ID = '1500601790855647265';
-const TRAINING_ROLE_ID         = '1485100238715883720';
+const perms = require('../utils/perms'); // Staff Perms / Leadership Perms roles
 const TRAINING_CATEGORY_ID     = process.env.TRAINING_CATEGORY_ID || '1536082175475195976';
 const ALLIANCE_GUILD_ID        = '1385081586285940796';
 
@@ -913,7 +913,7 @@ module.exports = {
                         const ageVerifyLogChannel = await client.channels.fetch(AGE_VERIFY_LOG_CHANNEL_ID).catch(() => null);
                         if (ageVerifyLogChannel) {
                             await ageVerifyLogChannel.send({
-                                content: `<@&${TRAINING_ROLE_ID}> ⏰ **Reminder:** Age verification submission from <@${userId}> has not been reviewed yet!`,
+                                content: `<@&${perms.staffPermsId()}> ⏰ **Reminder:** Age verification submission from <@${userId}> has not been reviewed yet!`,
                                 embeds: [new EmbedBuilder()
                                     .setTitle('⏰ Age Verification — Pending Review Reminder')
                                     .setColor('Orange')
@@ -1353,7 +1353,7 @@ module.exports = {
                 );
 
                 await ageVerifyLogChannel.send({
-                    content: `<@&${TRAINING_ROLE_ID}>`,
+                    content: `<@&${perms.staffPermsId()}>`,
                     embeds: [new EmbedBuilder()
                         .setTitle('📋 Age Verification Submission')
                         .setColor(0x9B59B6)
@@ -1392,11 +1392,11 @@ module.exports.botTrainingSessions = botTrainingSessions;
 async function handleBlast(interaction, client) {
     const { TrainingInvite } = require('../db');
     const guild = interaction.guild;
-    const staffRole = guild.roles.cache.get(TRAINING_ROLE_ID)
-        || await guild.roles.fetch(TRAINING_ROLE_ID).catch(() => null);
+    const staffRole = guild.roles.cache.get(perms.staffPermsId())
+        || await guild.roles.fetch(perms.staffPermsId()).catch(() => null);
 
     if (!staffRole) {
-        return interaction.editReply('❌ Could not find the staff role. Check `TRAINING_ROLE_ID`.');
+        return interaction.editReply('❌ Could not find the Staff Perms role — the bot sets it up on startup.');
     }
 
     // Fetch all members with the role

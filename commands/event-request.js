@@ -4,7 +4,7 @@ const { stats } = require('../utils/weeklyStats');
 
 const LOG_CHANNEL_ID = '1514798629037281390';
 const ALLIED_REPS_ROLE_ID = '1417866883750957188';
-const STAFF_ROLE_ID = '1485100238715883720';
+const perms = require('../utils/perms'); // Staff Perms / Leadership Perms roles
 const KAVIA_DISCORD = 'https://discord.gg/rMtv4smu36';
 const KAVIA_ROBLOX = 'https://www.roblox.com/communities/13827902/Kavi-Cafe#!/about';
 
@@ -227,7 +227,7 @@ module.exports = {
                     setTimeout(async () => {
                         try {
                             await allianceChannel.send({
-                                content: `<@&${ALLIED_REPS_ROLE_ID}> <@&${STAFF_ROLE_ID}>`,
+                                content: `<@&${ALLIED_REPS_ROLE_ID}> <@&${perms.staffPermsId()}>`,
                                 embeds: [new EmbedBuilder()
                                     .setTitle('📅 Event Reminder — Tomorrow!')
                                     .setDescription(
@@ -241,7 +241,7 @@ module.exports = {
                                     .setColor(0x9B59B6)
                                     .setFooter({ text: 'Kavià Café — Event Reminder' })
                                     .setTimestamp()],
-                                allowedMentions: { roles: [ALLIED_REPS_ROLE_ID, STAFF_ROLE_ID] }
+                                allowedMentions: { roles: [ALLIED_REPS_ROLE_ID, perms.staffPermsId()] }
                             });
                         } catch (err) {
                             console.error('Failed to send 1 day event reminder:', err);
@@ -253,7 +253,7 @@ module.exports = {
                     setTimeout(async () => {
                         try {
                             await allianceChannel.send({
-                                content: `<@&${ALLIED_REPS_ROLE_ID}> <@&${STAFF_ROLE_ID}>`,
+                                content: `<@&${ALLIED_REPS_ROLE_ID}> <@&${perms.staffPermsId()}>`,
                                 embeds: [new EmbedBuilder()
                                     .setTitle('⏰ Event Reminder — 2 Hours Away!')
                                     .setDescription(
@@ -267,7 +267,7 @@ module.exports = {
                                     .setColor('Orange')
                                     .setFooter({ text: 'Kavià Café — Event Reminder' })
                                     .setTimestamp()],
-                                allowedMentions: { roles: [ALLIED_REPS_ROLE_ID, STAFF_ROLE_ID] }
+                                allowedMentions: { roles: [ALLIED_REPS_ROLE_ID, perms.staffPermsId()] }
                             });
                         } catch (err) {
                             console.error('Failed to send 2 hour event reminder:', err);
@@ -317,7 +317,7 @@ module.exports = {
             const logChannel = await client.channels.fetch(LOG_CHANNEL_ID).catch(() => null);
             if (logChannel) {
                 await logChannel.send({
-                    content: `<@&${STAFF_ROLE_ID}>`,
+                    content: `<@&${perms.staffPermsId()}>`,
                     embeds: [new EmbedBuilder()
                         .setTitle('📅 Event Reschedule Request')
                         .setColor('Yellow')
@@ -335,7 +335,7 @@ module.exports = {
                         .setFooter({ text: 'Use the buttons below to respond to this reschedule request' })
                         .setTimestamp()],
                     components: [responseRow],
-                    allowedMentions: { roles: [STAFF_ROLE_ID] }
+                    allowedMentions: { roles: [perms.staffPermsId()] }
                 });
             }
 
@@ -437,7 +437,7 @@ module.exports = {
             const logChannel = await client.channels.fetch(LOG_CHANNEL_ID).catch(() => null);
             if (logChannel) {
                 await logChannel.send({
-                    content: `<@&${STAFF_ROLE_ID}>`,
+                    content: `<@&${perms.staffPermsId()}>`,
                     embeds: [new EmbedBuilder()
                         .setTitle('❌ Event Attendance Declined')
                         .setColor('Red')
@@ -449,7 +449,7 @@ module.exports = {
                             { name: 'Time', value: eventRequest?.eventTime || 'Unknown', inline: true }
                         )
                         .setTimestamp()],
-                    allowedMentions: { roles: [STAFF_ROLE_ID] }
+                    allowedMentions: { roles: [perms.staffPermsId()] }
                 });
             }
         }

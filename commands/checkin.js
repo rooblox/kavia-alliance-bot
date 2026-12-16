@@ -5,7 +5,7 @@ const { CheckinSession } = require('../db');
 const LOG_CHANNEL_ID = '1482430133561196625';
 const CHECKIN_LOG_CHANNEL_ID = '1482430133561196625';
 const ALLIED_REPS_ROLE_ID = '1417866883750957188';
-const STAFF_ROLE_ID = '1485100238715883720';
+const perms = require('../utils/perms'); // Staff Perms / Leadership Perms roles
 
 const activeCheckins = new Map();
 
@@ -254,7 +254,7 @@ module.exports = {
         }
 
         const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
-        if (!member || !member.roles.cache.has(STAFF_ROLE_ID)) {
+        if (!member || !perms.isLeadership(member)) {
             return interaction.reply({ content: '❌ Only PR Leadership can review check-in responses.', ephemeral: true });
         }
 
@@ -425,7 +425,7 @@ module.exports = {
         const row = buildReviewRow(message.channel.id);
 
         await message.channel.send({
-            content: `<@&${STAFF_ROLE_ID}>`,
+            content: `<@&${perms.leadershipPermsId()}>`,
             embeds: [new EmbedBuilder()
                 .setTitle('📋 Check-In Response Received')
                 .setColor('Blue')
@@ -439,7 +439,7 @@ module.exports = {
                 .setFooter({ text: 'Only PR Leadership can confirm this response.' })
                 .setTimestamp()],
             components: [row],
-            allowedMentions: { roles: [STAFF_ROLE_ID] }
+            allowedMentions: { roles: [perms.leadershipPermsId()] }
         });
 
         if (checkin.trackingMessageId) {

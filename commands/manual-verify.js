@@ -8,7 +8,7 @@ const { postTeamLog } = require('../utils/teamLog');
 const ALLIANCE_GUILD_ID      = '1385081586285940796';
 const ALLIED_REPS_ROLE_ID    = '1417866883750957188';
 const STAFF_VERIFIED_ROLE_ID = '1417981534421520515';
-const BOT_PERMS_ROLE_ID      = '1485100238715883720';
+const perms = require('../utils/perms'); // Staff Perms / Leadership Perms roles
 const UNVERIFIED_ROLE_ID     = '1571285634264604802';
 const STAFF_CHOICE           = '__STAFF__';
 
@@ -31,7 +31,7 @@ module.exports = {
     },
 
     async execute(interaction, client) {
-        if (!interaction.member?.roles.cache.has(BOT_PERMS_ROLE_ID) && !interaction.member?.roles.cache.has(STAFF_VERIFIED_ROLE_ID)) {
+        if (!perms.isStaff(interaction.member)) {
             return interaction.reply({ content: '❌ Only Kavià staff can use this command.', ephemeral: true });
         }
         await interaction.deferReply({ ephemeral: true });
@@ -58,7 +58,7 @@ module.exports = {
 
         if (choice === STAFF_CHOICE) {
             await give(STAFF_VERIFIED_ROLE_ID, 'Staff role');
-            await give(BOT_PERMS_ROLE_ID, 'bot perms');
+            await give(perms.staffPermsId(), 'Staff Perms');
         } else {
             alliance = await Alliance.findOne({ groupName: choice }).catch(() => null);
             if (!alliance) return interaction.editReply(`❌ Couldn't find an alliance called **${choice}**. Pick one from the list.`);

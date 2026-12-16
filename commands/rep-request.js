@@ -19,7 +19,7 @@ const PANEL_CHANNEL_NAME     = 'request-a-rep';
 const PANEL_CATEGORY_ID      = '1417980340953288704';
 const STAFF_CHANNEL_NAME     = 'rep-request';
 const STAFF_PING_ROLE_ID     = '1417981534421520515'; // staff role (pinged for new requests)
-const BOT_PERMS_ROLE_ID      = '1485100238715883720'; // can use the staff buttons
+const perms = require('../utils/perms'); // Staff Perms / Leadership Perms roles
 const ALLIED_REPS_ROLE_ID    = '1417866883750957188'; // alliance reps (can see the panel)
 const BANNER_FILE            = 'rep_request_banner.png';
 const BANNER_PATH            = path.join(__dirname, '..', BANNER_FILE);
@@ -76,7 +76,7 @@ const isClosed = status => ['assigned', 'declined', 'moved'].includes(status);
 const linkOrNA = v => (v && v.trim() && v.trim().toUpperCase() !== 'N/A' ? v.trim() : 'N/A');
 
 function isStaff(member) {
-    return !!member?.roles?.cache && (member.roles.cache.has(BOT_PERMS_ROLE_ID) || member.roles.cache.has(STAFF_PING_ROLE_ID));
+    return perms.isStaff(member);
 }
 
 async function getAllianceGuild(client) {

@@ -234,6 +234,12 @@ const repRequestSchema = new mongoose.Schema({
     createdAt:       { type: Date, default: Date.now }
 });
 
+// Small key/value settings the bot remembers (e.g. the IDs of roles it created)
+const botConfigSchema = new mongoose.Schema({
+    key:   { type: String, required: true, unique: true },
+    value: { type: mongoose.Schema.Types.Mixed, default: null }
+}, { minimize: false });
+
 const Alliance            = mongoose.models.Alliance         || mongoose.model('Alliance', allianceSchema);
 const AllianceListMessage = mongoose.models.AllianceListMessage || mongoose.model('AllianceListMessage', allianceListMessageSchema);
 const DisciplinePending   = mongoose.models.DisciplinePending   || mongoose.model('DisciplinePending', disciplinePendingSchema);
@@ -251,6 +257,7 @@ const StaffRobloxUsername    = mongoose.models.StaffRobloxUsername    || mongoos
 const PayFollowUp            = mongoose.models.PayFollowUp            || mongoose.model('PayFollowUp', payFollowUpSchema);
 const WeeklyStats            = mongoose.models.WeeklyStats            || mongoose.model('WeeklyStats', weeklyStatsSchema);
 const RepRequest             = mongoose.models.RepRequest             || mongoose.model('RepRequest', repRequestSchema);
+const BotConfig              = mongoose.models.BotConfig              || mongoose.model('BotConfig', botConfigSchema);
 
 module.exports = {
     connectDB,
@@ -270,5 +277,6 @@ module.exports = {
     StaffRobloxUsername,
     PayFollowUp,
     WeeklyStats,
-    RepRequest
+    RepRequest,
+    BotConfig
 };
