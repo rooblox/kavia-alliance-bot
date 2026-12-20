@@ -305,7 +305,7 @@ h1{letter-spacing:-.3px}
   <div class="box">
     <div class="logo-wrap big"><img class="logo hidden" alt="Kavià logo"><div class="cup">☕</div></div>
     <h1 class="grad-text">Kavià Dashboard</h1>
-    <p class="muted">Alliances, reps and staff — all in one place. For Kavià staff only.</p>
+    <p class="muted">Alliances, reps and staff — all in one place. For Kavià staff and allied reps.</p>
     <a class="discord" href="/login">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.3 4.4A19.8 19.8 0 0 0 15.4 3l-.6 1.3a18.3 18.3 0 0 0-5.6 0L8.6 3a19.7 19.7 0 0 0-4.9 1.4C.6 9 0 13.5.3 18a19.9 19.9 0 0 0 6 3l1.3-2a12.9 12.9 0 0 1-2-1l.5-.4a14.2 14.2 0 0 0 12 0l.5.4a12.9 12.9 0 0 1-2 1l1.3 2a19.8 19.8 0 0 0 6-3c.5-5.2-.8-9.7-3.6-13.6ZM8.5 15.3c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4Zm7 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4Z"/></svg>
       Log in with Discord
@@ -391,8 +391,12 @@ const PAGES = [
   { key: 'pay', label: 'Staff & Pay', ic: '💰', lead: true },
   { key: 'staff', label: 'Staff Bot', ic: '🗂️', lead: true }
 ];
+const REP_PAGES = [
+  { key: 'mine', label: 'My Alliance', ic: '🏠' },
+  { key: 'requests', label: 'Rep Requests', ic: '📨' }
+];
 function renderNav(active) {
-  const items = PAGES.filter(p => !p.lead || ME.leadership);
+  const items = ME.rep ? REP_PAGES : PAGES.filter(p => !p.lead || ME.leadership);
   $('#navItems').innerHTML = items.map(p => `<button class="navbtn${p.key === active ? ' on' : ''}" data-go="${p.key}"><span class="ic">${p.ic}</span>${p.label}${p.lead ? '<span class="lock">Leadership</span>' : ''}</button>`).join('');
   $('#bottomNav').innerHTML = items.map(p => `<button class="${p.key === active ? 'on' : ''}" data-go="${p.key}"><span class="ic">${p.ic}</span>${p.label.replace('Rep Activity', 'Reps').replace('Staff & Pay', 'Pay').replace('Commands', 'Cmds')}</button>`).join('');
 }
@@ -405,14 +409,15 @@ document.addEventListener('click', e => {
 
 async function route() {
   if (!ME) return;
-  const [, page = 'overview', arg] = location.hash.split('/');
+  const [, page = ME.rep ? 'mine' : 'overview', arg] = location.hash.split('/');
   const key = page === 'alliance' ? 'alliances' : page;
-  renderNav(key);
+  renderNav(ME.rep ? (page === 'requests' ? 'requests' : 'mine') : key);
   window.scrollTo(0, 0);
   const view = $('#view');
   view.innerHTML = '<div class="loading">Loading…</div>';
   try {
-    if (page === 'overview' || !page) await pageOverview(view);
+    if (ME.rep) { if (page === 'requests') await pageRepRequests(view); else await pageRepHome(view); }
+    else if (page === 'overview' || !page) await pageOverview(view);
     else if (page === 'alliances') await pageAlliances(view);
     else if (page === 'alliance') await pageAlliance(view, decodeURIComponent(arg || ''));
     else if (page === 'reps') await pageReps(view);
@@ -988,17 +993,17 @@ async function openMirror(channelId, messageId, title) {
   const P = openPanel(title || 'Card');
   P.body.innerHTML = '<div class="loading">Loading…</div>';
   try {
-    const m = await api(`mirror?channel=${channelId}&message=${messageId}`);
+    const m = await api(`${ME.rep ? 'rep/' : ''}mirror?channel=${channelId}&message=${messageId}`);
     P.mirror = { channelId, messageId };
     P.mirrorView = m;
     P.ctx = m;
-    P.body.innerHTML = `<p class="dim small" style="margin-top:0">This is the live card from Discord — buttons here press the real buttons.</p><div id="mirrorBox">${renderMessage(m, m, { mirror: P.mirror })}</div><div id="sessBox"></div>`;
+    P.body.innerHTML = `<p class="dim small" style="margin-top:0">${ME.rep ? 'This is the real message from Discord — buttons here press the real buttons, as you.' : 'This is the live card from Discord — buttons here press the real buttons.'}</p><div id="mirrorBox">${renderMessage(m, m, { mirror: P.mirror })}</div><div id="sessBox"></div>`;
     afterRender(P.body);
   } catch (err) { P.body.innerHTML = `<div class="err">${h(err.message)}</div>`; }
 }
 async function refreshMirror() {
   if (!PANEL?.mirror) return;
-  const m = await api(`mirror?channel=${PANEL.mirror.channelId}&message=${PANEL.mirror.messageId}`).catch(() => null);
+  const m = await api(`${ME.rep ? 'rep/' : ''}mirror?channel=${PANEL.mirror.channelId}&message=${PANEL.mirror.messageId}`).catch(() => null);
   const box = PANEL?.body.querySelector('#mirrorBox');
   if (m && box) { PANEL.mirrorView = m; box.innerHTML = renderMessage(m, m, { mirror: PANEL.mirror }); afterRender(box); }
 }
@@ -1054,7 +1059,7 @@ function afterRender(root) {
         if (btnEl) { btnEl.disabled = true; }
         try {
           let v;
-          if (where.mirror) v = await api('mirror/click', { method: 'POST', body: { ...where.mirror, customId: comp.custom_id, values } });
+          if (where.mirror) v = await api(`${ME.rep ? 'rep/' : ''}mirror/click`, { method: 'POST', body: { ...where.mirror, customId: comp.custom_id, values } });
           else v = await api(`session/${where.session}/click`, { method: 'POST', body: { messageKey: where.key, customId: comp.custom_id, values } });
           PANEL.changed = true;
           showSession(v);
@@ -1100,6 +1105,134 @@ async function loadPayCards(box) {
   } catch (err) { box.innerHTML = `<div class="err">${h(err.message)}</div>`; }
 }
 
+// ═══════════════ Allied rep pages ═══════════════
+let REP = null, repSel = 0;
+const CHECKIN_SHORT = ['Communication (1-10)', 'Activity (1-10)', 'Anything Kavià can improve?', 'Is Kavià keeping a good reputation?', 'Do you have 2 Kavià reps?'];
+
+async function pageRepHome(view) {
+  REP = await api('rep/overview');
+  if (!REP.alliances.length) {
+    view.innerHTML = `<div class="hero"><div class="hero-in"><div class="logo-wrap hero-logo">${BRAND.icon ? `<img class="logo" src="${h(BRAND.icon)}" alt="">` : '<div class="cup">☕</div>'}</div><div><div class="hero-kicker">${greeting()}</div><h1>Hey ${h(ME.name)} 👋</h1><p>You're an allied rep, but you're not linked to an alliance yet.</p></div></div></div>
+      <div class="card"><p style="margin-top:0">Ask Kavià PR leadership to add you as a rep for your alliance — then your alliance shows up here.</p><a class="btn primary" href="#/requests">📨 Rep requests</a></div>`;
+    return;
+  }
+  repSel = Math.min(repSel, REP.alliances.length - 1);
+  const a = REP.alliances[repSel];
+  const linkBtn = (u, l) => u && u !== 'N/A' ? `<a class="btn sm" href="${h(u)}" target="_blank" rel="noopener noreferrer">${l} ↗</a>` : '';
+  const ci = a.checkin;
+  const todo = [];
+  if (ci && !ci.responded && !ci.confirmed) todo.push(`<div class="item"><div class="top"><b>📋 Alliance check-in</b><span class="chip warn">Waiting on you</span>${ci.startedAt ? `<span class="dim small">sent ${ago(ci.startedAt)} · due ${fmtTime(ci.startedAt + 48 * 3600000)}</span>` : ''}</div><div class="body">5 quick questions — please answer within 48 hours.</div><div class="acts"><button class="btn primary sm" id="doCheckin">Answer check-in</button></div></div>`);
+  else if (ci && ci.responded && !ci.confirmed) todo.push(`<div class="item"><div class="top"><b>📋 Alliance check-in</b><span class="chip info">Answered</span></div><div class="body">Thanks! Kavià leadership will confirm it soon.</div></div>`);
+  else if (ci && ci.confirmed) todo.push(`<div class="item"><div class="top"><b>📋 Alliance check-in</b><span class="chip good">Confirmed</span></div></div>`);
+  a.toposts.forEach((t, i) => {
+    const status = t.confirmed ? '<span class="chip good">Confirmed</span>' : t.responded ? '<span class="chip info">Proof sent</span>' : '<span class="chip warn">Waiting on you</span>';
+    const postText = t.post.map(m => m.content).filter(Boolean).join('\n\n');
+    todo.push(`<div class="item"><div class="top"><b>📢 To-post</b>${status}${t.startedAt ? `<span class="dim small">sent ${ago(t.startedAt)} · due ${fmtTime(t.startedAt + 48 * 3600000)}</span>` : ''}</div>
+      ${t.post.length ? `<div style="margin-top:10px">${t.post.map(m => renderMessage({ content: m.content, embeds: m.embeds, components: [] }, REP, {})).join('')}</div>` : ''}
+      <div class="acts">${postText ? `<button class="btn sm" data-copy="${i}">📋 Copy post text</button>` : ''}${!t.responded && !t.confirmed ? `<button class="btn primary sm" data-proof="${i}">📎 Send proof</button>` : ''}</div></div>`);
+  });
+  const strikes = a.strikes.slice().reverse();
+  view.innerHTML = `
+    <div class="hero"${BRAND.banner ? ` style="--hero-img:url('${h(BRAND.banner)}')"` : ''}>
+      <div class="hero-in">
+        <div class="logo-wrap hero-logo">${BRAND.icon ? `<img class="logo" src="${h(BRAND.icon)}" alt="">` : '<div class="cup">☕</div>'}</div>
+        <div><div class="hero-kicker">${greeting()} · Allied rep</div><h1>${h(a.name)}</h1><p>Welcome back, ${h(ME.name)} · ${a.team ? `Team ${h(a.team)}` : 'No team yet'}${a.section ? ` · ${h(a.section)}` : ''}</p></div>
+      </div>
+      ${REP.alliances.length > 1 ? `<div class="hero-acts">${REP.alliances.map((x, i) => `<button class="btn hero-btn" data-sel="${i}" ${i === repSel ? 'style="background:rgba(255,255,255,.4)"' : ''}>${h(x.name)}</button>`).join('')}</div>` : ''}
+    </div>
+    <div class="card"><h2>📝 Waiting on you</h2>${todo.join('') || '<div class="empty">Nothing waiting on you right now 🎉</div>'}</div>
+    <div class="grid two">
+      <div class="card"><h2>Your alliance</h2>
+        <div class="row wrap" style="margin-bottom:10px">${teamChip(a.team)}${a.section ? `<span class="chip">${h(a.section)}</span>` : ''}${a.channelName ? `<span class="chip">#${h(a.channelName)}</span>` : ''}</div>
+        <div class="lbl" style="margin-top:6px">Your reps</div>${a.theirRepIds.map(id => `<div class="item">${user(id)}</div>`).join('') || '<div class="dim">None listed</div>'}
+        <div class="lbl" style="margin-top:12px">Your Kavià reps</div>${a.ourRepIds.map(id => `<div class="item">${user(id)}</div>`).join('') || '<div class="dim">None yet — <a href="#/requests">request one</a></div>'}
+        <div class="links">${linkBtn(a.discordLink, 'Your Discord')}${linkBtn(a.robloxLink, 'Your Roblox group')}</div>
+      </div>
+      <div class="card"><h2>Strikes & warnings</h2>
+        ${strikes.map(s => `<div class="item"><div class="top"><b>Strike #${h(s.number)}</b>${s.removed ? '<span class="chip good">Removed</span>' : '<span class="chip bad">Active</span>'}<span class="dim small">${h(s.addedOn || '')}</span></div><div class="body">${h(s.reason || '')}${s.removed && s.removalReason ? `\n<span class="dim">Removed: ${h(s.removalReason)}</span>` : ''}</div></div>`).join('')}
+        ${a.warnings.map(w => `<div class="item"><div class="top"><b>Warning #${h(w.number)}</b><span class="chip warn">Warning</span><span class="dim small">${h(w.addedOn || '')}</span></div><div class="body">${h(w.reason || '')}</div></div>`).join('')}
+        ${!strikes.length && !a.warnings.length ? '<div class="empty">No strikes or warnings 🎉</div>' : ''}
+        ${a.notices.length ? `<h2 style="margin-top:16px">Notices</h2>${a.notices.map(n => `<div class="item"><div class="top"><span class="md">${md(n.title, REP)}</span><span class="dim small">${ago(n.at)}</span></div><div class="acts"><button class="btn sm" data-mirror="${h(n.channelId)}/${h(n.messageId)}" data-title="Notice">Open — acknowledge or appeal</button></div></div>`).join('')}` : ''}
+      </div>
+    </div>`;
+  countUp(view);
+  view.querySelectorAll('[data-sel]').forEach(b => b.onclick = () => { repSel = Number(b.dataset.sel); pageRepHome(view); });
+  const go = $('#doCheckin'); if (go) go.onclick = () => openCheckinForm(a);
+  view.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => {
+    const t = a.toposts[Number(b.dataset.copy)];
+    try { await navigator.clipboard.writeText(t.post.map(m => m.content).filter(Boolean).join('\n\n')); toast('📋 Copied — paste it in your server'); } catch { toast('Couldn\'t copy — select the text and copy it', true); }
+  });
+  view.querySelectorAll('[data-proof]').forEach(b => b.onclick = () => openProofForm(a));
+}
+
+function openCheckinForm(a) {
+  const P = openPanel(`📋 Check-in — ${a.name}`);
+  const num = n => `<select name="q${n}"><option value="">Choose…</option>${[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map(x => `<option>${x}/10</option>`).join('')}</select>`;
+  P.body.innerHTML = `<p class="muted" style="margin-top:0">Your answers are posted in <b>#${h(a.channelName || 'your channel')}</b> under your name, just like typing them in Discord.</p>
+    <form id="ciForm">
+      ${a.checkin.questions.map((q, i) => `<div class="field"><label>${i + 1}. ${h(q)}<span class="req">*</span></label>${i < 2 ? num(i) : i === 2 ? `<textarea name="q${i}" maxlength="400" placeholder="Your ideas, or “No, everything's great”"></textarea>` : `<input type="text" name="q${i}" maxlength="400" placeholder="${i === 3 ? 'Yes / No — and why' : 'Yes / No'}">`}</div>`).join('')}
+      <div class="row between"><span class="dim small">Answer honestly — it helps us improve.</span><button class="btn primary" type="submit">Send answers</button></div>
+    </form>`;
+  $('#ciForm').onsubmit = async e => {
+    e.preventDefault();
+    const answers = [0, 1, 2, 3, 4].map(i => e.target[`q${i}`].value.trim());
+    const miss = answers.findIndex(x => !x);
+    if (miss >= 0) return toast(`Answer question ${miss + 1} first`, true);
+    const btn = e.submitter; btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Sending…';
+    try {
+      await api('rep/checkin', { method: 'POST', body: { alliance: a.name, answers: answers.map((x, i) => `${CHECKIN_SHORT[i]}: ${x}`) } });
+      P.changed = true;
+      P.body.innerHTML = '<div class="empty" style="font-size:16px">✅ Sent! Your answers are in your channel and Kavià leadership has been told.</div>';
+    } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = 'Send answers'; }
+  };
+}
+
+function openProofForm(a) {
+  const P = openPanel(`📎 To-post proof — ${a.name}`);
+  P.body.innerHTML = `<p class="muted" style="margin-top:0">Show us you posted it — a link to your post, a screenshot, or both. It's sent to <b>#${h(a.channelName || 'your channel')}</b> under your name.</p>
+    <form id="pfForm">
+      <div class="field"><label>Link to your post</label><div class="help">Right-click your message in your server → Copy Message Link</div><input type="text" name="link" placeholder="https://discord.com/channels/…"></div>
+      <div class="field"><label>Screenshot</label><input type="file" name="img" accept="image/png,image/jpeg,image/gif,image/webp"><div class="help">PNG, JPG, GIF or WEBP · up to 8 MB</div></div>
+      <div class="field"><label>Note (optional)</label><input type="text" name="note" maxlength="300"></div>
+      <div class="row between"><span></span><button class="btn primary" type="submit">Send proof</button></div>
+    </form>`;
+  $('#pfForm').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target;
+    const file = f.img.files[0];
+    if (!f.link.value.trim() && !file) return toast('Add a link or a screenshot', true);
+    if (file && file.size > 8 * 1024 * 1024) return toast('That screenshot is too big (8 MB max)', true);
+    const btn = e.submitter; btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Sending…';
+    try {
+      const image = file ? await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); }) : null;
+      await api('rep/topost', { method: 'POST', body: { alliance: a.name, link: f.link.value.trim(), note: f.note.value.trim(), image } });
+      P.changed = true;
+      P.body.innerHTML = '<div class="empty" style="font-size:16px">✅ Proof sent! Kavià staff will review it.</div>';
+    } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = 'Send proof'; }
+  };
+}
+
+async function pageRepRequests(view) {
+  REP = await api('rep/overview');
+  const reqs = REP.requests;
+  view.innerHTML = `<h1>Rep Requests</h1><p class="sub">Ask Kavià for a new rep, a replacement, or a team change — and follow your requests here.</p>
+    <div class="card"><h2>Make a request</h2>
+      ${REP.panel ? `<p class="muted" style="margin-top:0">Opens the same request form as <b>#request-a-rep</b>.</p><button class="btn primary" data-mirror="${h(REP.panel.channelId)}/${h(REP.panel.messageId)}" data-title="Request a rep">🙋 Start a request</button>` : '<div class="dim">The request panel isn\'t available right now — use #request-a-rep in Discord.</div>'}
+    </div>
+    <div class="card"><h2>Your requests</h2>${reqs.map(r => {
+      const [label, cls] = REQ_STATUS[r.status] || [r.status, ''];
+      return `<div class="item"><div class="top"><b>${h(REQ_TYPE[r.type] || r.type)}</b><span class="chip ${cls}">${h(label)}</span><span class="muted">${h(r.groupName)}</span><span class="dim small">${ago(r.createdAt)}</span></div>
+        <div class="body">${[r.reason && h(r.reason), r.assigned.length && `Your new Kavià rep: ${r.assigned.map(id => h(USERS[id]?.name || id)).join(', ')}`, r.movedTo && `Moved to Team ${h(r.movedTo)}`, r.declineReason && `Declined: ${h(r.declineReason)}`].filter(Boolean).join('\n')}</div>
+        ${r.openQuestion ? `<div class="acts"><span class="chip warn">Staff asked: ${h(r.openQuestion)}</span><button class="btn primary sm" data-reply="${h(r.id)}">💬 Reply</button></div>` : ''}</div>`;
+    }).join('') || '<div class="empty">No requests yet</div>'}</div>`;
+  view.querySelectorAll('[data-reply]').forEach(b => b.onclick = async () => {
+    const P = openPanel('💬 Reply to Kavià staff');
+    P.body.innerHTML = '<div id="sessBox"><div class="loading">Loading…</div></div>';
+    try { const v = await api('rep/request-reply', { method: 'POST', body: { requestId: b.dataset.reply } }); showSession(v); }
+    catch (err) { P.body.innerHTML = `<div class="err">${h(err.message)}</div>`; }
+  });
+}
+
 // ── Server logo / banner from Discord ──
 let BRAND = {};
 async function loadBrand() {
@@ -1117,7 +1250,7 @@ function showLogin() {
   $('#app').classList.add('hidden');
   $('#login').classList.remove('hidden');
   const err = new URLSearchParams(location.search).get('error');
-  const msg = { denied: "You need Staff Perms or [PR] | Staff Role in the Kavià Alliance Hub to use the dashboard.", login: "Login didn't work — please try again." }[err];
+  const msg = { denied: "The dashboard is for Kavià staff and allied reps. If you're a rep, make sure you've verified in the Kavià Alliance Hub.", login: "Login didn't work — please try again." }[err];
   if (msg) { const e = $('#loginErr'); e.textContent = msg; e.classList.remove('hidden'); }
 }
 (async () => {
@@ -1127,10 +1260,10 @@ function showLogin() {
     if (location.search) history.replaceState(null, '', '/' + location.hash);
     $('#meAvatar').src = $('#meAvatarM').src = ME.avatar;
     $('#meName').textContent = ME.name;
-    $('#meRole').textContent = ME.leadership ? 'Leadership' : 'Staff';
+    $('#meRole').textContent = ME.rep ? 'Allied Rep' : ME.leadership ? 'Leadership' : 'Staff';
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
-    COMMANDS = await api('commands').catch(() => []);
+    COMMANDS = ME.rep ? [] : await api('commands').catch(() => []);
     route();
   } catch (err) {
     if (err.message !== 'login') { showLogin(); }

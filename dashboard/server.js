@@ -25,6 +25,7 @@ const mongoose = require('mongoose');
 const perms = require('../utils/perms');
 const db = require('../db');
 const bridge = require('./bridge');
+const createRepApi = require('./reps');
 
 const ALLIANCE_GUILD_ID = '1385081586285940796';
 const LOG_CHANNEL_ID = '1462580398935642144';
@@ -76,14 +77,13 @@ module.exports = function startDashboard(client, helpers = {}) {
         const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
         const member = guild ? await guild.members.fetch(uid).catch(() => null) : null;
         let access = null;
+        const base = member && { id: uid, name: member.displayName, tag: member.user.tag, avatar: member.displayAvatarURL({ size: 64 }) };
         if (member && perms.isStaff(member)) {
-            access = {
-                id: uid,
-                name: member.displayName,
-                tag: member.user.tag,
-                avatar: member.displayAvatarURL({ size: 64 }),
-                leadership: perms.isLeadership(member)
-            };
+            access = { ...base, staff: true, rep: false, leadership: perms.isLeadership(member) };
+        } else if (member && repApi) {
+            // Allied reps get their own limited view (their alliance only)
+            const mine = await repApi.myAlliances(member).catch(() => []);
+            if (repApi.isRep(member, mine)) access = { ...base, staff: false, rep: true, leadership: false, alliances: mine.map(a => a.groupName) };
         }
         accessCache.set(uid, { at: Date.now(), access });
         return access;
@@ -118,6 +118,7 @@ module.exports = function startDashboard(client, helpers = {}) {
         for (const [, id] of text.matchAll(/<#(\d+)>/g)) { const c = client.channels.cache.get(id); channels[id] = c?.name || 'channel'; }
         return { ...view, users: await resolveUsers(mentionIds(text)), roles, channels };
     }
+    let repApi = null; // set right below (needs decorate)
     const messageView = m => ({
         channelId: m.channelId, messageId: m.id, content: m.content,
         embeds: m.embeds.map(e => e.toJSON()), components: m.components.map(r => r.toJSON()), at: m.createdTimestamp
@@ -173,14 +174,16 @@ module.exports = function startDashboard(client, helpers = {}) {
         res.end(isJson ? JSON.stringify(body) : body);
     }
     const redirect = (res, to, headers = {}) => { res.writeHead(302, { Location: to, ...headers }); res.end(); };
-    function readBody(req) {
+    function readBody(req, limit = 20000) {
         return new Promise(resolve => {
             let data = '';
-            req.on('data', c => { data += c; if (data.length > 20000) req.destroy(); });
+            req.on('data', c => { data += c; if (data.length > limit) req.destroy(); });
             req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
         });
     }
     const fail = (res, status, error) => send(res, status, { error });
+
+    repApi = createRepApi({ client, bridge, resolveUsers, decorate });
 
     // ─────────────────────────── API handlers ───────────────────────────
     const { Alliance, RepRequest, RepLeftAlert, PaySession, StaffRobloxUsername, PayFollowUp, WeeklyStats } = db;
@@ -489,6 +492,21 @@ module.exports = function startDashboard(client, helpers = {}) {
 
         const parts = p.split('/').filter(Boolean).slice(1).map(decodeURIComponent); // after 'api'
         const lead = () => me.leadership;
+        const sameSite = () => !((req.headers.origin && req.headers.origin !== new URL(BASE_URL).origin) || req.headers['x-kavia'] !== '1');
+
+        if (parts[0] === 'me' && req.method === 'GET') return send(res, 200, me);
+
+        // ── Allied reps: only /api/rep/* and their own bridge sessions ──
+        if (parts[0] === 'rep') {
+            if (!me.rep) return fail(res, 403, 'This part is for allied reps.');
+            let body = {};
+            if (req.method === 'POST') {
+                if (!sameSite()) return fail(res, 403, 'Blocked');
+                body = await readBody(req, parts[1] === 'topost' ? 12 * 1024 * 1024 : 20000);
+            }
+            return repApi.handle(req, res, me, parts.slice(1), url, body, send, fail);
+        }
+        if (!me.staff && parts[0] !== 'session') return fail(res, 403, 'Staff only');
 
         if (req.method === 'GET') {
             if (parts[0] === 'me') return send(res, 200, me);

@@ -436,4 +436,12 @@ async function autocomplete(client, member, commandName, optionName, value, subN
     return result.slice(0, 25);
 }
 
-module.exports = { runCommand, clickWebMessage, clickRealMessage, submitModal, autocomplete, getSession, viewOf, findComponent, toJSON };
+// Start a session from a message we build ourselves (e.g. the 💬 Reply button for a staff question)
+function startFromMessage(client, member, payload) {
+    const s = createSession(client, member, null);
+    s.channel = makeWebChannel(s);
+    makeWebMessage(s, normalize(payload));
+    return s;
+}
+
+module.exports = { startFromMessage, runCommand, clickWebMessage, clickRealMessage, submitModal, autocomplete, getSession, viewOf, findComponent, toJSON };
