@@ -240,6 +240,26 @@ const botConfigSchema = new mongoose.Schema({
     value: { type: mongoose.Schema.Types.Mixed, default: null }
 }, { minimize: false });
 
+// A rep left the alliance hub — the alert messages + their button state (survives restarts)
+const repLeftAlertSchema = new mongoose.Schema({
+    userId:       { type: String, required: true, index: true },
+    userTag:      { type: String, default: '' },
+    allianceName: { type: String, required: true },
+    isTheirRep:   { type: Boolean, default: true },
+    embed:        { type: mongoose.Schema.Types.Mixed, default: null },   // base embed, rebuilt with status lines
+    messages:     [{ channelId: String, messageId: String }],
+    awareBy:      { type: String, default: null },
+    awareAt:      { type: Date, default: null },
+    removedBy:    { type: String, default: null },
+    removedAt:    { type: Date, default: null },
+    remindBy:     { type: String, default: null },
+    remindAt:     { type: Date, default: null },
+    remindChannelId: { type: String, default: null },
+    reminded:     { type: Boolean, default: false },
+    rejoinedAt:   { type: Date, default: null },
+    createdAt:    { type: Date, default: Date.now }
+});
+
 const Alliance            = mongoose.models.Alliance         || mongoose.model('Alliance', allianceSchema);
 const AllianceListMessage = mongoose.models.AllianceListMessage || mongoose.model('AllianceListMessage', allianceListMessageSchema);
 const DisciplinePending   = mongoose.models.DisciplinePending   || mongoose.model('DisciplinePending', disciplinePendingSchema);
@@ -258,6 +278,7 @@ const PayFollowUp            = mongoose.models.PayFollowUp            || mongoos
 const WeeklyStats            = mongoose.models.WeeklyStats            || mongoose.model('WeeklyStats', weeklyStatsSchema);
 const RepRequest             = mongoose.models.RepRequest             || mongoose.model('RepRequest', repRequestSchema);
 const BotConfig              = mongoose.models.BotConfig              || mongoose.model('BotConfig', botConfigSchema);
+const RepLeftAlert           = mongoose.models.RepLeftAlert           || mongoose.model('RepLeftAlert', repLeftAlertSchema);
 
 module.exports = {
     connectDB,
@@ -278,5 +299,6 @@ module.exports = {
     PayFollowUp,
     WeeklyStats,
     RepRequest,
-    BotConfig
+    BotConfig,
+    RepLeftAlert
 };

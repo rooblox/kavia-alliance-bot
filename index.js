@@ -1272,6 +1272,9 @@ const { stats, checkWeeklyReport } = require('./utils/weeklyStats');
 client.on('guildMemberAdd', async (member) => {
     if (member.guild.id !== ALLIANCE_GUILD_ID) return;
 
+    // A rep who left came back → update their alert / ping whoever wanted a reminder
+    repRejoined(member).catch(err => console.error('[rep left] Rejoin check failed:', err));
+
     // Weekly stats
     stats.memberJoined();
 
@@ -1308,6 +1311,254 @@ client.on('guildMemberAdd', async (member) => {
 client.on('guildMemberRemove', (member) => {
     if (member.guild.id !== ALLIANCE_GUILD_ID) return;
     stats.memberLeft();
+    alertRepLeft(member).catch(err => console.error('[rep left]', err));
+});
+
+// ── Rep left the hub ──
+// Posts an alert (team channel → team ping, main log → leadership ping) with buttons:
+//   👀 We're Aware · 🗑️ Remove Rep (leadership, asks to confirm) · ⏰ Remind in 12h (pings whoever clicked;
+//   tells them right away if the rep rejoins). Everything is stored in RepLeftAlert so restarts don't lose it.
+const REP_LEFT_REMIND_MS = 12 * 60 * 60 * 1000;
+
+function renderRepLeftAlert(doc) {
+    const ts = d => `<t:${Math.floor(new Date(d).getTime() / 1000)}:f>`;
+    const lines = [];
+    if (doc.awareBy)    lines.push(`👀 Seen by <@${doc.awareBy}> — ${ts(doc.awareAt)}`);
+    if (doc.rejoinedAt) lines.push(`✅ Rejoined the server — ${ts(doc.rejoinedAt)}`);
+    if (doc.remindBy && !doc.removedBy) lines.push(doc.reminded
+        ? `⏰ Reminder sent to <@${doc.remindBy}>`
+        : `⏰ Reminder for <@${doc.remindBy}> — <t:${Math.floor(new Date(doc.remindAt).getTime() / 1000)}:R>`);
+    if (doc.removedBy)  lines.push(`🗑️ Removed as rep of **${doc.allianceName}** by <@${doc.removedBy}> — ${ts(doc.removedAt)}`);
+
+    const embed = EmbedBuilder.from(doc.embed);
+    if (lines.length) embed.addFields({ name: '📋 Status', value: lines.join('\n'), inline: false });
+    if (doc.removedBy) embed.setColor(0x95A5A6);
+    else if (doc.rejoinedAt) embed.setColor(0x2ECC71);
+
+    const id = doc._id.toString();
+    const done = !!doc.removedBy;
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`rl_aware_${id}`).setLabel(doc.awareBy ? 'Seen' : "We're Aware").setEmoji('👀')
+            .setStyle(ButtonStyle.Secondary).setDisabled(!!doc.awareBy),
+        new ButtonBuilder().setCustomId(`rl_remove_${id}`).setLabel(done ? 'Rep Removed' : 'Remove Rep').setEmoji('🗑️')
+            .setStyle(ButtonStyle.Danger).setDisabled(done),
+        new ButtonBuilder().setCustomId(`rl_remind_${id}`).setLabel(doc.remindBy ? 'Reminder Set' : 'Remind in 12h').setEmoji('⏰')
+            .setStyle(ButtonStyle.Primary).setDisabled(done || !!doc.remindBy || !!doc.rejoinedAt)
+    );
+    return { embeds: [embed], components: [row] };
+}
+
+// Update every copy of the alert (team channel + main log) so they stay in sync
+async function refreshRepLeftMessages(doc) {
+    const view = renderRepLeftAlert(doc);
+    for (const m of doc.messages || []) {
+        const ch = await client.channels.fetch(m.channelId).catch(() => null);
+        const msg = ch ? await ch.messages.fetch(m.messageId).catch(() => null) : null;
+        if (msg) await msg.edit(view).catch(err => console.error('[rep left] Edit failed:', err.message));
+    }
+}
+
+async function alertRepLeft(member) {
+    const { RepLeftAlert } = require('./db');
+    const { getOrCreateTeamLogChannel, TEAM_ROLE_MAP } = require('./utils/teamLog');
+    const alliances = await Alliance.find({ $or: [{ theirRepIds: member.id }, { ourRepIds: member.id }] }).lean();
+    if (!alliances.length) return;
+
+    const guild = member.guild;
+    const user = member.user;
+
+    // Left on their own, or kicked/banned? (audit log entry from the last few seconds)
+    let how = 'Left the server';
+    await new Promise(r => setTimeout(r, 2000)); // audit log needs a moment to show up
+    for (const type of [AuditLogEvent.MemberKick, AuditLogEvent.MemberBanAdd]) {
+        const logs = await guild.fetchAuditLogs({ type, limit: 5 }).catch(() => null);
+        const entry = logs?.entries.find(e => e.target?.id === member.id && Date.now() - e.createdTimestamp < 15000);
+        if (entry) { how = `${type === AuditLogEvent.MemberKick ? 'Kicked' : 'Banned'} by <@${entry.executor.id}>`; break; }
+    }
+
+    const leadershipId = perms.leadershipPermsId();
+    const globalLog = await client.channels.fetch(LOG_CHANNEL_ID).catch(() => null);
+
+    for (const a of alliances) {
+        const isTheirRep = (a.theirRepIds || []).includes(member.id);
+        const repType = isTheirRep ? `${a.groupName}'s rep` : `Kavià rep for ${a.groupName}`;
+        const embed = new EmbedBuilder()
+            .setTitle('🚪 A Rep Left the Alliance Hub')
+            .setDescription(
+                `**${user.tag}** (<@${member.id}>) was the **${repType}** and is no longer in the server.\n\n` +
+                (isTheirRep
+                    ? `${a.groupName} may need a new rep. Check their server for an announcement — they sometimes say there when they're leaving.`
+                    : `${a.groupName} needs a new Kavià rep.`)
+            )
+            .addFields(
+                { name: 'Alliance', value: a.groupName, inline: true },
+                { name: 'Rep Type', value: isTheirRep ? 'Their rep' : 'Kavià rep', inline: true },
+                { name: 'Team', value: a.team ? `Team ${a.team}` : 'No team', inline: true },
+                { name: 'How', value: how, inline: true },
+                { name: 'When', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: true },
+                { name: 'User ID', value: member.id, inline: true }
+            )
+            .setThumbnail(user.displayAvatarURL())
+            .setColor(0xE67E22)
+            .setFooter({ text: 'Kavià Café — Rep Tracking' })
+            .setTimestamp();
+
+        const doc = await RepLeftAlert.create({
+            userId: member.id, userTag: user.tag, allianceName: a.groupName, isTheirRep, embed: embed.toJSON()
+        });
+        const view = renderRepLeftAlert(doc);
+
+        // Team channel → ping the team
+        const teamRoleId = a.team ? TEAM_ROLE_MAP[a.team] : null;
+        if (a.team) {
+            const teamCh = await getOrCreateTeamLogChannel(client, a.team);
+            const sent = teamCh ? await teamCh.send({
+                content: teamRoleId ? `<@&${teamRoleId}>` : undefined, ...view,
+                allowedMentions: { roles: teamRoleId ? [teamRoleId] : [] }
+            }).catch(err => console.error('[rep left] Team channel post failed:', err.message)) : null;
+            if (sent) doc.messages.push({ channelId: sent.channelId, messageId: sent.id });
+        }
+        // Main log → ping leadership
+        const sentLog = globalLog ? await globalLog.send({
+            content: leadershipId ? `<@&${leadershipId}>` : undefined, ...view,
+            allowedMentions: { roles: leadershipId ? [leadershipId] : [] }
+        }).catch(err => console.error('[rep left] Log post failed:', err.message)) : null;
+        if (sentLog) doc.messages.push({ channelId: sentLog.channelId, messageId: sentLog.id });
+        await doc.save();
+
+        console.log(`🚪 [rep left] ${user.tag} (${repType}) left — alerted ${a.team ? `team ${a.team} + ` : ''}leadership`);
+    }
+}
+
+// Rep came back → mark it on the alert, and tell whoever asked for a reminder right away
+async function repRejoined(member) {
+    const { RepLeftAlert } = require('./db');
+    const open = await RepLeftAlert.find({ userId: member.id, removedBy: null, rejoinedAt: null });
+    for (const doc of open) {
+        doc.rejoinedAt = new Date();
+        const waiting = doc.remindBy && !doc.reminded;
+        if (waiting) doc.reminded = true;
+        await doc.save();
+        await refreshRepLeftMessages(doc);
+        if (waiting) {
+            const ch = await client.channels.fetch(doc.remindChannelId).catch(() => null);
+            if (ch) await ch.send({
+                content: `<@${doc.remindBy}> ✅ **${doc.userTag}** (<@${doc.userId}>) rejoined the server — they were the ${doc.isTheirRep ? `rep for **${doc.allianceName}**` : `Kavià rep for **${doc.allianceName}**`}. They'll need to verify again to get their roles back.`,
+                allowedMentions: { users: [doc.remindBy] }
+            }).catch(() => {});
+        }
+        console.log(`✅ [rep left] ${doc.userTag} rejoined (${doc.allianceName})`);
+    }
+}
+
+// Reminders that are due (checked every minute)
+async function checkRepLeftReminders() {
+    const { RepLeftAlert } = require('./db');
+    const due = await RepLeftAlert.find({ remindAt: { $lte: new Date() }, reminded: false, removedBy: null }).catch(() => []);
+    for (const doc of due) {
+        doc.reminded = true;
+        await doc.save();
+        const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+        const back = guild ? await guild.members.fetch(doc.userId).catch(() => null) : null;
+        if (back && !doc.rejoinedAt) doc.rejoinedAt = new Date(), await doc.save();
+        await refreshRepLeftMessages(doc);
+        const ch = await client.channels.fetch(doc.remindChannelId).catch(() => null);
+        if (!ch) continue;
+        const first = doc.messages.find(m => m.channelId === doc.remindChannelId);
+        await ch.send({
+            content: back
+                ? `<@${doc.remindBy}> ⏰ Reminder: **${doc.userTag}** is back in the server ✅ — no new rep needed for **${doc.allianceName}** unless they left the alliance.`
+                : `<@${doc.remindBy}> ⏰ Reminder: **${doc.userTag}** still hasn't rejoined. **${doc.allianceName}** may need a new rep — use **🗑️ Remove Rep** on the alert, then **/rep-request** or **/alliance-edit**.`,
+            reply: first ? { messageReference: first.messageId, failIfNotExists: false } : undefined,
+            allowedMentions: { users: [doc.remindBy] }
+        }).catch(err => console.error('[rep left] Reminder post failed:', err.message));
+    }
+}
+client.once('ready', () => {
+    setInterval(() => checkRepLeftReminders().catch(err => console.error('[rep left] Reminder check failed:', err)), 60 * 1000);
+});
+
+// Take the rep off the alliance (ids + the mention list) and refresh the alliance list
+async function removeRepFromAlliance(doc) {
+    const a = await Alliance.findOne({ groupName: doc.allianceName });
+    if (!a) return 'Alliance not found — it may have been renamed or removed.';
+    const idField = doc.isTheirRep ? 'theirRepIds' : 'ourRepIds';
+    const strField = doc.isTheirRep ? 'theirReps' : 'ourReps';
+    const had = (a[idField] || []).includes(doc.userId);
+    a[idField] = (a[idField] || []).filter(id => id !== doc.userId);
+    const cleaned = String(a[strField] || '').replace(new RegExp(`<@!?${doc.userId}>`, 'g'), '').replace(/\s+/g, ' ').trim();
+    a[strField] = cleaned || 'N/A';
+    await a.save();
+    try {
+        const { refreshAllianceList } = require('./utils/refreshAllianceList');
+        await refreshAllianceList(client);
+    } catch (err) { console.error('[rep left] Alliance list refresh failed:', err.message); }
+    return had ? null : 'They were already off the rep list.';
+}
+
+client.on('interactionCreate', async (interaction) => {
+    if (!interaction.isButton() || !interaction.customId?.startsWith('rl_')) return;
+    try {
+        const { RepLeftAlert } = require('./db');
+        const [, action, id] = interaction.customId.split('_');
+        const doc = await RepLeftAlert.findById(id).catch(() => null);
+        if (!doc) return interaction.reply({ content: '❌ This alert is no longer saved.', ephemeral: true });
+
+        if (!perms.isStaff(interaction.member)) {
+            return interaction.reply({ content: '❌ Only staff can use these buttons.', ephemeral: true });
+        }
+
+        if (action === 'aware') {
+            if (doc.awareBy) return interaction.reply({ content: `Already marked as seen by <@${doc.awareBy}>.`, ephemeral: true });
+            doc.awareBy = interaction.user.id; doc.awareAt = new Date();
+            await doc.save();
+            await interaction.deferUpdate();
+            return refreshRepLeftMessages(doc);
+        }
+
+        if (action === 'remind') {
+            if (doc.removedBy) return interaction.reply({ content: 'This rep was already removed.', ephemeral: true });
+            if (doc.remindBy) return interaction.reply({ content: `<@${doc.remindBy}> already has a reminder set.`, ephemeral: true });
+            doc.remindBy = interaction.user.id;
+            doc.remindAt = new Date(Date.now() + REP_LEFT_REMIND_MS);
+            doc.remindChannelId = interaction.channelId;
+            await doc.save();
+            await interaction.reply({ content: `⏰ Got it — I'll ping you <t:${Math.floor(doc.remindAt.getTime() / 1000)}:R>. If they rejoin before then, I'll let you know right away.`, ephemeral: true });
+            return refreshRepLeftMessages(doc);
+        }
+
+        if (action === 'remove') {
+            if (!perms.isLeadership(interaction.member)) {
+                return interaction.reply({ content: '❌ Removing a rep needs **Leadership Perms**. Press 👀 We\'re Aware and leadership will handle it.', ephemeral: true });
+            }
+            if (doc.removedBy) return interaction.reply({ content: `Already removed by <@${doc.removedBy}>.`, ephemeral: true });
+            return interaction.reply({
+                content: `Remove **${doc.userTag}** as ${doc.isTheirRep ? 'a rep' : 'the Kavià rep'} for **${doc.allianceName}**? This updates the alliance and the alliance list.`,
+                components: [new ActionRowBuilder().addComponents(
+                    new ButtonBuilder().setCustomId(`rl_confirmremove_${id}`).setLabel('Yes, remove').setStyle(ButtonStyle.Danger)
+                )],
+                ephemeral: true
+            });
+        }
+
+        if (action === 'confirmremove') {
+            if (!perms.isLeadership(interaction.member)) return interaction.reply({ content: '❌ Needs **Leadership Perms**.', ephemeral: true });
+            if (doc.removedBy) return interaction.update({ content: `Already removed by <@${doc.removedBy}>.`, components: [] });
+            await interaction.deferUpdate();
+            const note = await removeRepFromAlliance(doc);
+            if (note && note.startsWith('Alliance not found')) return interaction.editReply({ content: `❌ ${note}`, components: [] });
+            doc.removedBy = interaction.user.id; doc.removedAt = new Date();
+            await doc.save();
+            await refreshRepLeftMessages(doc);
+            console.log(`🗑️ [rep left] ${interaction.user.tag} removed ${doc.userTag} from ${doc.allianceName}`);
+            return interaction.editReply({ content: `✅ Removed **${doc.userTag}** from **${doc.allianceName}**.${note ? ` (${note})` : ''} Use **/rep-request** or **/alliance-edit** to add the new rep.`, components: [] });
+        }
+    } catch (err) {
+        console.error('[rep left] Button error:', err);
+        const msg = { content: '❌ Something went wrong — please try again.', ephemeral: true };
+        if (interaction.deferred || interaction.replied) await interaction.followUp(msg).catch(() => {});
+        else await interaction.reply(msg).catch(() => {});
+    }
 });
 
 // Role restriction + command handler
