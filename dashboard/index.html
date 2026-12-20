@@ -30,6 +30,7 @@ nav.side{position:fixed;inset:0 auto 0 0;width:var(--nav);background:var(--panel
 .navbtn.on{background:rgba(176,122,214,.14);color:var(--text)}
 .navbtn .ic{width:20px;text-align:center;font-size:17px}
 .navbtn .lock{margin-left:auto;font-size:11px;color:var(--dim)}
+a.navbtn{text-decoration:none}
 .side .spacer{flex:1}
 .me{display:flex;align-items:center;gap:10px;padding:10px;border-top:1px solid var(--line);margin-top:8px}
 .me img{width:34px;height:34px;border-radius:50%}
@@ -396,16 +397,18 @@ const PAGES = [
   { key: 'alliances', label: 'Alliances', ic: '🤝' },
   { key: 'reps', label: 'Rep Activity', ic: '🚪' },
   { key: 'commands', label: 'Commands', ic: '⚡' },
-  { key: 'pay', label: 'Staff & Pay', ic: '💰', lead: true },
-  { key: 'staff', label: 'Staff Bot', ic: '🗂️', lead: true }
+  { key: 'pay', label: 'Staff & Pay', ic: '💰', lead: true }
 ];
 const REP_PAGES = [
   { key: 'mine', label: 'My Alliance', ic: '🏠' },
   { key: 'requests', label: 'Rep Requests', ic: '📨' }
 ];
+// PR applications live on the staff bot's website (the staff bot owns the review buttons)
+const STAFF_SITE = 'https://staff-bot-production-3993.up.railway.app';
 function renderNav(active) {
   const items = ME.rep ? REP_PAGES : PAGES.filter(p => !p.lead || ME.leadership);
-  $('#navItems').innerHTML = items.map(p => `<button class="navbtn${p.key === active ? ' on' : ''}" data-go="${p.key}"><span class="ic">${p.ic}</span>${p.label}${p.lead ? '<span class="lock">Leadership</span>' : ''}</button>`).join('');
+  $('#navItems').innerHTML = items.map(p => `<button class="navbtn${p.key === active ? ' on' : ''}" data-go="${p.key}"><span class="ic">${p.ic}</span>${p.label}${p.lead ? '<span class="lock">Leadership</span>' : ''}</button>`).join('') +
+    (ME.rep ? '' : `<a class="navbtn" href="${STAFF_SITE}/#/applications" target="_blank" rel="noopener"><span class="ic">📝</span>PR Applications<span class="lock">↗</span></a>`);
   $('#bottomNav').innerHTML = items.map(p => `<button class="${p.key === active ? 'on' : ''}" data-go="${p.key}"><span class="ic">${p.ic}</span>${p.label.replace('Rep Activity', 'Reps').replace('Staff & Pay', 'Pay').replace('Commands', 'Cmds')}</button>`).join('');
 }
 document.addEventListener('click', e => {
@@ -444,7 +447,6 @@ async function route() {
     else if (page === 'reps') await pageReps(view);
     else if (page === 'commands') await pageCommands(view);
     else if (page === 'pay' && ME.leadership) await pagePay(view);
-    else if (page === 'staff' && ME.leadership) await pageStaff(view);
     else await pageOverview(view);
     const bb = backButton(); if (bb) view.prepend(bb);
     view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter');
@@ -475,7 +477,7 @@ async function pageOverview(view) {
         <div class="logo-wrap hero-logo">${BRAND.icon ? `<img class="logo" src="${h(BRAND.icon)}" alt="">` : '<div class="cup">☕</div>'}</div>
         <div><div class="hero-kicker">${greeting()}</div><h1>Hey ${h(ME.name)} 👋</h1><p>${h(BRAND.name || 'Kavià Alliance Hub')} · ${c.alliances} alliances across ${Object.keys(d.byTeam).filter(k => k !== 'No team').length} teams</p></div>
       </div>
-      <div class="hero-acts"><a class="btn hero-btn" href="#/alliances">🤝 Alliances</a><a class="btn hero-btn" href="#/commands">⚡ Commands</a></div>
+      <div class="hero-acts"><a class="btn hero-btn" href="#/alliances">🤝 Alliances</a><a class="btn hero-btn" href="#/commands">⚡ Commands</a><a class="btn hero-btn" href="${STAFF_SITE}/#/applications" target="_blank" rel="noopener">📝 PR Applications ↗</a></div>
     </div>
     <div class="grid stats">
       <div class="stat s-purple" data-stat="alliances" role="link" tabindex="0"><div class="si">🤝</div><div class="l">Alliances</div><div class="n" data-count="${c.alliances}">0</div></div>
@@ -727,55 +729,6 @@ async function pagePay(view) {
       <div class="card" id="paybody">${payTab === 'cards' ? '<div class="loading">Loading review cards…</div>' : body}</div>`;
     view.querySelectorAll('[data-ptab]').forEach(b => b.onclick = () => { payTab = b.dataset.ptab; draw(); });
     if (payTab === 'cards') loadPayCards($('#paybody'));
-  };
-  draw();
-}
-
-// ─────────── Staff bot (leadership) ───────────
-let staffTab = 'disc', staffQ = '';
-async function pageStaff(view) {
-  const d = await api('staff-bot');
-  const match = (...vals) => !staffQ || vals.some(v => String(v || '').toLowerCase().includes(staffQ));
-  const nameOf = id => USERS[id]?.name || id;
-  const draw = () => {
-    let body = '';
-    if (staffTab === 'disc') {
-      const KINDS = [['strikes', 'Strike', 'bad'], ['warnings', 'Warning', 'warn'], ['terminations', 'Termination', 'bad'], ['demotions', 'Demotion', 'warn'], ['blacklists', 'Blacklist', 'bad'], ['notes', 'Note', 'info']];
-      const list = d.staff.filter(s => match(nameOf(s.id), USERS[s.id]?.tag, s.rank, s.id))
-        .map(s => ({ s, total: s.strikes.filter(x => !x.removed).length * 3 + s.warnings.filter(x => !x.removed).length + s.terminations.length * 5 }))
-        .sort((a, b) => b.total - a.total);
-      body = list.map(({ s }) => {
-        const counts = KINDS.map(([k, l, c]) => { const n = s[k].filter(x => !x.removed).length; return n ? `<span class="chip ${c}">${plural(n, l.toLowerCase())}</span>` : ''; }).join('');
-        const entries = KINDS.flatMap(([k, l]) => s[k].map(x => ({ l, x }))).map(({ l, x }) =>
-          `<div class="small" style="margin-top:6px${x.removed ? ';text-decoration:line-through;opacity:.6' : ''}"><b>${l}</b> <span class="dim">${h(x.date || '')}${x.department ? ` · ${h(x.department)}` : ''}${x.addedBy ? ` · by ${h(x.addedBy)}` : ''}</span><br>${h(x.reason || x.note || '')}${x.oldRank ? ` <span class="dim">(${h(x.oldRank)} → ${h(x.newRank)})</span>` : ''}</div>`).join('');
-        return `<details class="item"><summary style="cursor:pointer;list-style:none"><div class="top">${user(s.id)}${s.rank ? `<span class="chip">${h(s.rank)}</span>` : ''}${counts}</div></summary><div class="body">${entries || '<span class="dim">Nothing on record</span>'}</div></details>`;
-      }).join('') || '<div class="empty">No staff records match</div>';
-    } else if (staffTab === 'loa') {
-      const list = d.loas.filter(l => match(nameOf(l.userId), l.username, l.department, l.reason, l.status));
-      body = list.map(l => `<div class="item"><div class="top">${user(l.userId)}<span class="chip ${/approv|active/i.test(l.status) && !l.returnedAt ? 'info' : /deni|reject/i.test(l.status) ? 'bad' : ''}">${h(l.returnedAt ? 'Returned' : l.status || '—')}</span>${l.department ? `<span class="chip">${h(l.department)}</span>` : ''}<span class="dim small">${fmtDate(l.createdAt)}</span></div>
-        <div class="body">${h(l.reason || '')}\n<span class="dim">Gone: ${h(l.timeGone || '—')} · Back: ${h(l.returnDate || '—')}</span></div></div>`).join('') || '<div class="empty">No LOAs</div>';
-    } else if (staffTab === 'sess') {
-      const list = d.sessions.filter(s => match(nameOf(s.hostId), nameOf(s.coHostId), s.shiftType, s.status, s.scheduledDay));
-      body = `<div class="tablewrap"><table class="stack"><thead><tr><th>When</th><th>Host</th><th>Co-host</th><th>Type</th><th>Status</th></tr></thead><tbody>
-        ${list.map(s => `<tr><td data-l="When">${s.sessionFireAt ? fmtTime(s.sessionFireAt) : `${h(s.scheduledDay || '')} ${h(s.time || '')}`}</td><td data-l="Host">${user(s.hostId)}</td><td data-l="Co-host">${s.coHostId ? user(s.coHostId) : '<span class="dim">—</span>'}</td><td data-l="Type">${h(s.shiftType || '—')}</td><td data-l="Status"><span class="chip">${h(s.status || '—')}</span></td></tr>`).join('') || '<tr><td colspan="5" class="empty">No sessions</td></tr>'}
-        </tbody></table></div>`;
-    } else if (staffTab === 'payments') {
-      const list = d.payments.filter(p => match(nameOf(p.targetId), p.targetTag, p.description, p.department, p.status, p.robloxUsername));
-      body = list.map(p => `<div class="item"><div class="top">${user(p.targetId)}<b>${h(p.amount ?? '—')} ${h(p.currency || 'R$')}</b><span class="chip ${p.paid ? 'good' : 'warn'}">${p.paid ? 'Paid' : h(p.status || 'Pending')}</span>${p.department ? `<span class="chip">${h(p.department)}</span>` : ''}<span class="dim small">${fmtDate(p.createdAt)}</span></div>
-        <div class="body">${h(p.description || '')}\n<span class="dim">Offered by ${h(p.offeredByTag || nameOf(p.offeredBy))}${p.robloxUsername ? ` · Roblox: ${h(p.robloxUsername)}` : ''}${p.paidAt ? ` · Paid ${fmtDate(p.paidAt)}` : ''}</span></div></div>`).join('') || '<div class="empty">No payments</div>';
-    } else {
-      const list = d.resignations.filter(r => match(nameOf(r.userId), r.userTag, r.department, r.reason));
-      body = list.map(r => `<div class="item"><div class="top">${user(r.userId)}${r.department ? `<span class="chip">${h(r.department)}</span>` : ''}<span class="dim small">${fmtDate(r.createdAt)}</span></div>
-        <div class="body">${h(r.reason || '')}\n<span class="dim">Last day: ${h(r.lastDay || '—')} · Logged by ${h(r.resignedByTag || '—')}</span></div></div>`).join('') || '<div class="empty">No resignations</div>';
-    }
-    view.innerHTML = `
-      <h1>Staff Bot</h1><p class="sub">Read-only view of the staff bot's records${d.database ? ` <span class="dim">(${h(d.database)})</span>` : ''}.</p>
-      <div class="tabs">${[['disc', '⚖️ Discipline'], ['loa', '🌴 LOAs'], ['sess', '🗓️ Sessions'], ['payments', '💸 Payments'], ['resign', '👋 Resignations']].map(([k, l]) => `<button class="${staffTab === k ? 'on' : ''}" data-stab="${k}">${l}</button>`).join('')}</div>
-      <div class="toolbar"><input class="search" id="sq" placeholder="Search by name, department, reason…" value="${h(staffQ)}"></div>
-      <div class="card" id="sbody">${body}</div>`;
-    view.querySelectorAll('[data-stab]').forEach(b => b.onclick = () => { staffTab = b.dataset.stab; draw(); });
-    const sq = $('#sq');
-    sq.oninput = e => { staffQ = e.target.value.toLowerCase(); const pos = e.target.selectionStart; draw(); const n = $('#sq'); n.focus(); n.setSelectionRange(pos, pos); };
   };
   draw();
 }

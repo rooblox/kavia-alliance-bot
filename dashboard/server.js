@@ -6,11 +6,11 @@
 //    DISCORD_CLIENT_SECRET  (required) — Discord Developer Portal → OAuth2 → Client Secret
 //    DASHBOARD_URL          (optional) — e.g. https://kavia.up.railway.app  (defaults to Railway's domain)
 //    SESSION_SECRET         (optional) — any long random text; keeps logins valid across restarts
-//    STAFF_DB_NAME          (optional) — the staff bot's database name if it can't be found automatically
 //
 //  Who sees what:
 //    Staff Perms / [PR] | Staff Role → Overview, Alliances, Rep Activity (+ add notes, mark rep-left alerts seen)
-//    Leadership Perms / Administrator → everything, incl. Staff & Pay, Staff Bot, removing notes / reps
+//    Leadership Perms / Administrator → everything, incl. Staff & Pay, removing notes / reps
+//    (Staff bot records live on the staff bot's own website now.)
 //
 //  Actions like adding/editing alliances, strikes, rep requests and pay run through dashboard/bridge.js:
 //  the website presses the same slash commands and buttons as the logged-in person, through the bot's own
@@ -21,7 +21,6 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { EmbedBuilder } = require('discord.js');
-const mongoose = require('mongoose');
 const perms = require('../utils/perms');
 const db = require('../db');
 const bridge = require('./bridge');
@@ -125,28 +124,6 @@ module.exports = function startDashboard(client, helpers = {}) {
         channelId: m.channelId, messageId: m.id, content: m.content,
         embeds: m.embeds.map(e => e.toJSON()), components: m.components.map(r => r.toJSON()), at: m.createdTimestamp
     });
-
-    // ── Staff bot database (same MongoDB cluster, different database) ──
-    let staffDbName = process.env.STAFF_DB_NAME || null;
-    async function staffDb() {
-        const mc = mongoose.connection.client;
-        if (!staffDbName) {
-            try {
-                const { databases } = await mc.db().admin().listDatabases();
-                for (const d of databases) {
-                    if (['admin', 'local', 'config', 'alliance-bot'].includes(d.name)) continue;
-                    const cols = await mc.db(d.name).listCollections({ name: 'staffrecords' }).toArray();
-                    if (cols.length) { staffDbName = d.name; break; }
-                }
-            } catch (err) { console.warn('[dashboard] Could not list databases:', err.message); }
-            if (!staffDbName) {
-                const fromUri = (process.env.MONGODB_URI || '').match(/mongodb(?:\+srv)?:\/\/[^/]+\/([^?]+)/)?.[1];
-                staffDbName = fromUri || 'test';
-            }
-            console.log(`[dashboard] Staff bot database: ${staffDbName}`);
-        }
-        return mc.db(staffDbName);
-    }
 
     // ── Log every dashboard action so leadership can see who did what ──
     async function logAction(who, title, details) {
@@ -311,41 +288,6 @@ module.exports = function startDashboard(client, helpers = {}) {
             usernames: usernames.map(u => ({ userId: u.userId, robloxUsername: u.robloxUsername, robloxUserId: u.robloxUserId, updatedAt: u.updatedAt })),
             followUps: followUps.map(f => ({ kind: f.kind, memberId: f.memberId, requesterId: f.requesterId, amount: f.amount, dueAt: f.dueAt, done: f.done, createdAt: f.createdAt })),
             stats: stats ? { current: stats.current, last: stats.last, lastReportAt: stats.lastReportAt } : null,
-            users: await resolveUsers(ids)
-        };
-    }
-
-    async function apiStaffBot() {
-        const sdb = await staffDb();
-        const col = n => sdb.collection(n);
-        const [staff, loas, sessions, payments, resignations] = await Promise.all([
-            col('staffrecords').find({}).toArray(),
-            col('loas').find({}).sort({ createdAt: -1 }).limit(150).toArray(),
-            col('sessions').find({}).sort({ createdAt: -1 }).limit(200).toArray(),
-            col('payments').find({}).sort({ createdAt: -1 }).limit(150).toArray(),
-            col('resignations').find({}).sort({ createdAt: -1 }).limit(150).toArray()
-        ]);
-        const strip = a => (a || []).map(p => ({
-            reason: p.reason, date: p.date, department: p.department, oldRank: p.oldRank, newRank: p.newRank,
-            addedBy: p.addedBy?.username || p.addedBy?.id || null, removed: p.removed || false, removedReason: p.removedReason || null
-        }));
-        const staffOut = staff.map(s => ({
-            id: String(s._id), rank: s.rank,
-            warnings: strip(s.warnings), strikes: strip(s.strikes), terminations: strip(s.terminations), demotions: strip(s.demotions),
-            blacklists: strip(s.blacklists),
-            notes: (s.notes || []).map(n => ({ note: n.note, date: n.date, department: n.department, addedBy: n.addedBy?.username || null }))
-        })).filter(s => s.warnings.length + s.strikes.length + s.terminations.length + s.demotions.length + s.blacklists.length + s.notes.length > 0 || s.rank);
-        const ids = [
-            ...staffOut.map(s => s.id), ...loas.map(l => l.userId), ...sessions.flatMap(s => [s.hostId, s.coHostId]),
-            ...payments.flatMap(p => [p.targetId, p.offeredBy, p.paidBy]), ...resignations.map(r => r.userId)
-        ].filter(Boolean);
-        return {
-            database: staffDbName,
-            staff: staffOut,
-            loas: loas.map(l => ({ userId: l.userId, username: l.username, department: l.department, reason: l.reason, timeGone: l.timeGone, returnDate: l.returnDate, status: l.status, createdAt: l.createdAt, returnedAt: l.returnedAt })),
-            sessions: sessions.map(s => ({ hostId: s.hostId, coHostId: s.coHostId, shiftType: s.shiftType, time: s.time, scheduledDay: s.scheduledDay, weekStart: s.weekStart, status: s.status, sessionFireAt: s.sessionFireAt, createdAt: s.createdAt })),
-            payments: payments.map(p => ({ targetId: p.targetId, targetTag: p.targetTag, offeredBy: p.offeredBy, offeredByTag: p.offeredByTag, amount: p.amount, currency: p.currency, description: p.description, department: p.department, status: p.status, paid: p.paid, paidAt: p.paidAt, robloxUsername: p.robloxUsername, createdAt: p.createdAt })),
-            resignations: resignations.map(r => ({ userId: r.userId, userTag: r.userTag, department: r.department, reason: r.reason, lastDay: r.lastDay, resignedByTag: r.resignedByTag, createdAt: r.createdAt })),
             users: await resolveUsers(ids)
         };
     }
@@ -637,7 +579,6 @@ module.exports = function startDashboard(client, helpers = {}) {
             }
             if (parts[0] === 'rep-activity') return send(res, 200, await apiRepActivity());
             if (parts[0] === 'staff-pay') return lead() ? send(res, 200, await apiStaffPay()) : fail(res, 403, 'Leadership only');
-            if (parts[0] === 'staff-bot') return lead() ? send(res, 200, await apiStaffBot()) : fail(res, 403, 'Leadership only');
 
             // ── Bridge: every slash command, forms, members, live sessions ──
             if (parts[0] === 'commands' && !parts[1]) {

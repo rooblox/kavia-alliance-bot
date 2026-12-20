@@ -1,7 +1,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  Dashboard ⇄ bot bridge
 //  Lets the website run a slash command, press a button, pick from a menu or fill in a form
-//  EXACTLY as if the logged-in staff member did it in Discord. It builds a stand-in Discord
+//  EXACTLY as if the logged-in staff member did it in Discord (in the server their member object
+//  belongs to). Shared as-is by the alliance bot and the staff bot. It builds a stand-in Discord
 //  "interaction" and hands it to the bot's own interaction handlers, so the same permission
 //  checks, logs, DMs and database changes happen — nothing is written twice.
 //
@@ -11,7 +12,6 @@
 const crypto = require('crypto');
 const { Collection, ActionRow, Embed, ComponentType, InteractionType, ApplicationCommandOptionType } = require('discord.js');
 
-const ALLIANCE_GUILD_ID = '1385081586285940796';
 const SESSION_TTL = 30 * 60 * 1000;
 const FIRST_WAIT = 8000;          // how long a request waits before answering "still running"
 
@@ -54,7 +54,7 @@ function wrapWebMessage(session, view) {
         channel: session.channel,
         channelId: session.channel?.id,
         guild: session.guild,
-        guildId: ALLIANCE_GUILD_ID,
+        guildId: session.guild?.id || null,
         createdTimestamp: view.at,
         flags: { has: () => true },
         __web: view,
@@ -112,7 +112,7 @@ function makeCollector(session, view, opts) {
 // anything the command posts there shows on the website instead.
 function makeWebChannel(session) {
     return {
-        id: '0', name: 'dashboard', type: 0, guild: session.guild, guildId: ALLIANCE_GUILD_ID,
+        id: '0', name: 'dashboard', type: 0, guild: session.guild, guildId: session.guild?.id || null,
         isTextBased: () => true, isThread: () => false, isDMBased: () => false, isSendable: () => true,
         toString: () => '#dashboard',
         send: async payload => makeWebMessage(session, normalize(payload)),
@@ -181,7 +181,7 @@ function makeInteraction(session, kind, extra) {
         applicationId: client.application?.id || client.user.id,
         token: 'dashboard',
         version: 1,
-        client, guild, guildId: ALLIANCE_GUILD_ID,
+        client, guild, guildId: guild?.id || null,
         member, user: member.user,
         memberPermissions: member.permissions,
         channel: extra.channel || session.channel,
@@ -293,7 +293,7 @@ async function dispatch(session, interaction) {
 
 // ── Public API ──
 function createSession(client, member, channel) {
-    const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+    const guild = member.guild;            // the server the person is acting in
     const s = { id: newId(), client, guild, member, ownerId: member.id, channel, messages: [], modal: null, running: false, error: null, touched: Date.now() };
     sessions.set(s.id, s);
     return s;
@@ -315,7 +315,7 @@ function viewOf(s) {
 async function runCommand(client, member, commandName, values, channelId) {
     const command = client.commands.get(commandName);
     if (!command) throw new Error('Unknown command');
-    const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+    const guild = member.guild;
     const s = createSession(client, member, null);
     const realCh = channelId ? (guild.channels.cache.get(channelId) || await client.channels.fetch(channelId).catch(() => null)) : null;
     s.channel = realCh || makeWebChannel(s);
@@ -324,7 +324,7 @@ async function runCommand(client, member, commandName, values, channelId) {
     await resolve();
     const it = makeInteraction(s, 'command', {
         fields: {
-            commandName, commandId: data.id || commandName, commandType: 1, commandGuildId: ALLIANCE_GUILD_ID, channel: s.channel,
+            commandName, commandId: data.id || commandName, commandType: 1, commandGuildId: guild.id, channel: s.channel,
             command: null, options: api
         }
     });
@@ -423,7 +423,7 @@ async function autocomplete(client, member, commandName, optionName, value, subN
     if (!command?.autocomplete) return [];
     let result = [];
     const it = {
-        client, member, user: member.user, guild: client.guilds.cache.get(ALLIANCE_GUILD_ID), guildId: ALLIANCE_GUILD_ID, commandName,
+        client, member, user: member.user, guild: member.guild, guildId: member.guild.id, commandName,
         isAutocomplete: () => true, isChatInputCommand: () => false,
         options: {
             getFocused: full => full ? { name: optionName, value: value || '', focused: true } : (value || ''),
