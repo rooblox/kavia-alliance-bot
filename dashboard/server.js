@@ -429,73 +429,40 @@ module.exports = function startDashboard(client, helpers = {}) {
     }
 
     // ─────────────────────────── Usage channel ───────────────────────────
-    // One card per person (edited on each visit) + one summary card. Saved in MongoDB (DashboardUser).
+    // ONE message, edited (edits don't notify): a summary embed + a "who's used it" list.
+    // Visit counts are saved in MongoDB (DashboardUser) so restarts don't reset them.
     const { DashboardUser, BotConfig } = db;
     const visitLocks = new Map();
-    const KIND = { leadership: ['👑 Leadership', 0xF1C40F], staff: ['🛠️ Staff', 0x9B59B6], rep: ['🤝 Allied Rep', 0x3498DB] };
+    const KIND_ICON = { leadership: '👑', staff: '🛠️', rep: '🤝' };
     async function usageChannel() { return client.channels.fetch(USAGE_CHANNEL_ID).catch(() => null); }
 
-    function cardFor(doc, me) {
-        const [label, color] = KIND[doc.kind] || KIND.staff;
-        const ts = d => `<t:${Math.floor(new Date(d).getTime() / 1000)}:f>`;
-        return new EmbedBuilder()
-            .setAuthor({ name: String(me.name || 'Unknown').slice(0, 256), iconURL: /^https:\/\//.test(me.avatar || '') ? me.avatar : undefined })
-            .setDescription(`<@${doc.userId}>`)
-            .addFields(
-                { name: 'Role', value: label + (doc.kind === 'rep' && me.alliances?.length ? `\n${me.alliances.slice(0, 5).join(', ')}` : ''), inline: true },
-                { name: 'Visits', value: `**${doc.visits}**`, inline: true },
-                { name: '\u200b', value: '\u200b', inline: true },
-                { name: 'First visit', value: ts(doc.firstAt), inline: true },
-                { name: 'Last visit', value: `${ts(doc.lastAt)} (<t:${Math.floor(new Date(doc.lastAt).getTime() / 1000)}:R>)`, inline: true }
-            )
-            .setColor(color)
-            .setFooter({ text: 'Kavià Dashboard — usage' })
-            .setTimestamp(doc.lastAt);
-    }
-
     async function recordVisit(me) {
-        if (visitLocks.get(me.id)) return;                // one update at a time per person
+        if (visitLocks.get(me.id)) return;
         visitLocks.set(me.id, true);
         try {
-            const kind = me.rep ? 'rep' : me.leadership ? 'leadership' : 'staff';
             const now = new Date();
             let doc = await DashboardUser.findOne({ userId: me.id });
             const isNewVisit = !doc || now - doc.lastAt >= VISIT_GAP_MS;
             if (!doc) doc = new DashboardUser({ userId: me.id, firstAt: now });
             doc.lastAt = now;
-            doc.kind = kind;
-            if (!isNewVisit) { await doc.save(); return; }  // same visit — no card edit
-            doc.visits += 1;
-
-            const ch = await usageChannel();
-            if (ch) {
-                const embed = cardFor(doc, me);
-                const msg = doc.messageId ? await ch.messages.fetch(doc.messageId).catch(() => null) : null;
-                if (msg) await msg.edit({ embeds: [embed] }).catch(() => {});
-                else {
-                    // Keep the summary card at the very top of the channel
-                    const hasSummary = await BotConfig.findOne({ key: 'dash_usage_summary' }).lean().catch(() => null);
-                    if (!hasSummary?.value) await updateSummary().catch(() => {});
-                    const sent = await ch.send({ embeds: [embed], allowedMentions: { parse: [] } }).catch(err => console.error('[dashboard usage] Post failed:', err.message));
-                    if (sent) doc.messageId = sent.id;
-                }
-            }
+            doc.kind = me.rep ? 'rep' : me.leadership ? 'leadership' : 'staff';
+            if (isNewVisit) doc.visits += 1;
             await doc.save();
-            scheduleSummary();
+            if (isNewVisit) scheduleUsage(15000);
         } finally { visitLocks.delete(me.id); }
     }
 
-    // Summary card: who has / hasn't used the site
-    let summaryTimer = null;
-    function scheduleSummary(delay = 60000) {
-        if (summaryTimer) return;
-        summaryTimer = setTimeout(() => { summaryTimer = null; updateSummary().catch(err => console.error('[dashboard usage] Summary failed:', err.message)); }, delay);
+    let usageTimer = null;
+    function scheduleUsage(delay = 15000) {
+        if (usageTimer) return;
+        usageTimer = setTimeout(() => { usageTimer = null; updateUsage().catch(err => console.error('[dashboard usage] Update failed:', err.message)); }, delay);
     }
-    async function updateSummary() {
+    async function updateUsage() {
         const ch = await usageChannel();
         const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
         if (!ch || !guild) return;
-        const used = new Map((await DashboardUser.find({}).lean()).map(d => [d.userId, d]));
+        const docs = await DashboardUser.find({}).lean();
+        const used = new Map(docs.map(d => [d.userId, d]));
         const alliances = await Alliance.find({}).lean();
         const repIds = new Set(alliances.flatMap(a => a.theirRepIds || []));
         const staff = [], reps = [];
@@ -506,21 +473,19 @@ module.exports = function startDashboard(client, helpers = {}) {
         }
         const leaders = staff.filter(m => perms.isLeadership(m));
         const count = list => list.filter(m => used.has(m.id)).length;
-        const notYet = staff.filter(m => !used.has(m.id)).sort((a, b) => a.displayName.localeCompare(b.displayName));
-        const repsNotYet = reps.filter(m => !used.has(m.id)).length;
+        const notYet = staff.filter(m => !used.has(m.id)).sort((x, y) => x.displayName.localeCompare(y.displayName));
         const week = Date.now() - 7 * 86400000;
-        const activeWeek = [...used.values()].filter(d => new Date(d.lastAt) >= week).length;
-        const totalVisits = [...used.values()].reduce((n, d) => n + (d.visits || 0), 0);
+        const activeWeek = docs.filter(d => new Date(d.lastAt) >= week).length;
+        const totalVisits = docs.reduce((n, d) => n + (d.visits || 0), 0);
+        const fit = (items, max) => {               // join items, stopping before the length limit
+            const out = [];
+            for (const it of items) { if ((out.join(' ') + ' ' + it).length > max) break; out.push(it); }
+            return out.length < items.length ? `${out.join(' ')} …and ${items.length - out.length} more` : out.join(' ');
+        };
 
-        let notYetText = notYet.map(m => `<@${m.id}>`).join(' ');
-        if (notYetText.length > 1000) {
-            const shown = [];
-            for (const m of notYet) { if ((shown.join(' ') + ` <@${m.id}>`).length > 950) break; shown.push(`<@${m.id}>`); }
-            notYetText = `${shown.join(' ')} …and ${notYet.length - shown.length} more`;
-        }
-        const embed = new EmbedBuilder()
+        const summary = new EmbedBuilder()
             .setTitle('📊 Dashboard Usage')
-            .setDescription(`Who's using the website. Each person has their own card below — it updates every time they visit.\n🔗 ${BASE_URL}`)
+            .setDescription(`Who's using the website — this message updates by itself.\n🔗 ${BASE_URL}`)
             .addFields(
                 { name: '👑 Leadership', value: `**${count(leaders)}** / ${leaders.length} have used it`, inline: true },
                 { name: '🛠️ Staff (all)', value: `**${count(staff)}** / ${staff.length} have used it`, inline: true },
@@ -528,24 +493,54 @@ module.exports = function startDashboard(client, helpers = {}) {
                 { name: '📅 Active this week', value: `**${activeWeek}** people`, inline: true },
                 { name: '🔁 Total visits', value: `**${totalVisits}**`, inline: true },
                 { name: '\u200b', value: '\u200b', inline: true },
-                { name: `⏳ Staff who haven't logged in yet (${notYet.length})`, value: notYetText || 'Everyone has logged in 🎉', inline: false },
-                { name: '⏳ Allied reps who haven\'t logged in yet', value: `${repsNotYet}`, inline: false }
+                { name: `⏳ Staff who haven't logged in yet (${notYet.length})`, value: fit(notYet.map(m => `<@${m.id}>`), 1000) || 'Everyone has logged in 🎉', inline: false },
+                { name: '⏳ Allied reps who haven\'t logged in yet', value: `${reps.length - count(reps)}`, inline: false }
             )
-            .setColor(0xD16BE0)
-            .setFooter({ text: 'Kavià Dashboard — updates automatically' })
-            .setTimestamp();
+            .setColor(0xD16BE0);
+
+        // Everyone who has used it, most recent first (split over a few embeds if it gets long)
+        const lines = docs.sort((x, y) => new Date(y.lastAt) - new Date(x.lastAt)).map(d =>
+            `${KIND_ICON[d.kind] || '🛠️'} <@${d.userId}> · **${d.visits}** visit${d.visits === 1 ? '' : 's'} · <t:${Math.floor(new Date(d.lastAt).getTime() / 1000)}:R>`);
+        const embeds = [summary];
+        let budget = 6000 - 900;                     // Discord: 6000 characters across all embeds
+        let chunk = [], shown = 0;
+        const flush = last => {
+            if (!chunk.length) return;
+            embeds.push(new EmbedBuilder().setTitle(embeds.length === 1 ? `🧑‍💻 Who's used it (${lines.length})` : '\u200b').setDescription(chunk.join('\n')).setColor(0x9B59B6));
+            chunk = [];
+        };
+        for (const line of lines) {
+            if (budget - line.length < 120 || embeds.length >= 9) break;
+            if ((chunk.join('\n') + '\n' + line).length > 3900) flush();
+            chunk.push(line); shown++; budget -= line.length + 1;
+        }
+        if (shown < lines.length) chunk.push(`…and ${lines.length - shown} more`);
+        flush();
+        if (!lines.length) embeds.push(new EmbedBuilder().setTitle('🧑‍💻 Who\'s used it').setDescription('Nobody yet').setColor(0x9B59B6));
+        embeds[embeds.length - 1].setFooter({ text: 'Kavià Dashboard • 👑 Leadership · 🛠️ Staff · 🤝 Allied rep' }).setTimestamp();
 
         const saved = await BotConfig.findOne({ key: 'dash_usage_summary' }).lean().catch(() => null);
         const msg = saved?.value ? await ch.messages.fetch(saved.value).catch(() => null) : null;
-        if (msg) await msg.edit({ embeds: [embed] }).catch(() => {});
+        if (msg) await msg.edit({ embeds }).catch(err => console.error('[dashboard usage] Edit failed:', err.message));
         else {
-            const sent = await ch.send({ embeds: [embed], allowedMentions: { parse: [] } }).catch(() => null);
+            const sent = await ch.send({ embeds, allowedMentions: { parse: [] } }).catch(err => console.error('[dashboard usage] Post failed:', err.message));
             if (sent) await BotConfig.updateOne({ key: 'dash_usage_summary' }, { value: sent.id }, { upsert: true }).catch(() => {});
         }
     }
-    // Refresh the summary shortly after startup and then every few hours (people joining / leaving staff)
-    setTimeout(() => scheduleSummary(0), 3 * 60 * 1000);
-    setInterval(() => scheduleSummary(0), 6 * 60 * 60 * 1000).unref?.();
+
+    // One time: remove the old one-per-person cards (everything now lives in the single message)
+    async function removeOldCards() {
+        const old = await DashboardUser.find({ messageId: { $ne: null } }).lean().catch(() => []);
+        if (!old.length) return;
+        const ch = await usageChannel();
+        for (const d of old) {
+            if (ch) { const m = await ch.messages.fetch(d.messageId).catch(() => null); if (m) await m.delete().catch(() => {}); }
+            await DashboardUser.updateOne({ userId: d.userId }, { messageId: null }).catch(() => {});
+        }
+        console.log(`[dashboard usage] Removed ${old.length} old per-person card(s)`);
+    }
+    setTimeout(() => { removeOldCards().catch(() => {}).finally(() => scheduleUsage(0)); }, 2 * 60 * 1000);
+    setInterval(() => scheduleUsage(0), 6 * 60 * 60 * 1000).unref?.();
 
     // ─────────────────────────── Router ───────────────────────────
     async function handle(req, res) {
