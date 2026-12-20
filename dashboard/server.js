@@ -31,6 +31,8 @@ const ALLIANCE_GUILD_ID = '1385081586285940796';
 const LOG_CHANNEL_ID = '1462580398935642144';
 const SESSION_DAYS = 7;
 const PAY_REVIEW_CHANNEL_ID = '1560760489070432256';
+const USAGE_CHANNEL_ID = '1584222399048589352';   // one card per person + a summary card
+const VISIT_GAP_MS = 30 * 60 * 1000;              // a new "visit" after 30 min away
 
 // Commands that post into "the channel you ran it in" — the website asks which channel
 const NEEDS_CHANNEL = new Set(['alliance-list-post']);
@@ -426,6 +428,125 @@ module.exports = function startDashboard(client, helpers = {}) {
         return { message };
     }
 
+    // ─────────────────────────── Usage channel ───────────────────────────
+    // One card per person (edited on each visit) + one summary card. Saved in MongoDB (DashboardUser).
+    const { DashboardUser, BotConfig } = db;
+    const visitLocks = new Map();
+    const KIND = { leadership: ['👑 Leadership', 0xF1C40F], staff: ['🛠️ Staff', 0x9B59B6], rep: ['🤝 Allied Rep', 0x3498DB] };
+    async function usageChannel() { return client.channels.fetch(USAGE_CHANNEL_ID).catch(() => null); }
+
+    function cardFor(doc, me) {
+        const [label, color] = KIND[doc.kind] || KIND.staff;
+        const ts = d => `<t:${Math.floor(new Date(d).getTime() / 1000)}:f>`;
+        return new EmbedBuilder()
+            .setAuthor({ name: String(me.name || 'Unknown').slice(0, 256), iconURL: /^https:\/\//.test(me.avatar || '') ? me.avatar : undefined })
+            .setDescription(`<@${doc.userId}>`)
+            .addFields(
+                { name: 'Role', value: label + (doc.kind === 'rep' && me.alliances?.length ? `\n${me.alliances.slice(0, 5).join(', ')}` : ''), inline: true },
+                { name: 'Visits', value: `**${doc.visits}**`, inline: true },
+                { name: '\u200b', value: '\u200b', inline: true },
+                { name: 'First visit', value: ts(doc.firstAt), inline: true },
+                { name: 'Last visit', value: `${ts(doc.lastAt)} (<t:${Math.floor(new Date(doc.lastAt).getTime() / 1000)}:R>)`, inline: true }
+            )
+            .setColor(color)
+            .setFooter({ text: 'Kavià Dashboard — usage' })
+            .setTimestamp(doc.lastAt);
+    }
+
+    async function recordVisit(me) {
+        if (visitLocks.get(me.id)) return;                // one update at a time per person
+        visitLocks.set(me.id, true);
+        try {
+            const kind = me.rep ? 'rep' : me.leadership ? 'leadership' : 'staff';
+            const now = new Date();
+            let doc = await DashboardUser.findOne({ userId: me.id });
+            const isNewVisit = !doc || now - doc.lastAt >= VISIT_GAP_MS;
+            if (!doc) doc = new DashboardUser({ userId: me.id, firstAt: now });
+            doc.lastAt = now;
+            doc.kind = kind;
+            if (!isNewVisit) { await doc.save(); return; }  // same visit — no card edit
+            doc.visits += 1;
+
+            const ch = await usageChannel();
+            if (ch) {
+                const embed = cardFor(doc, me);
+                const msg = doc.messageId ? await ch.messages.fetch(doc.messageId).catch(() => null) : null;
+                if (msg) await msg.edit({ embeds: [embed] }).catch(() => {});
+                else {
+                    // Keep the summary card at the very top of the channel
+                    const hasSummary = await BotConfig.findOne({ key: 'dash_usage_summary' }).lean().catch(() => null);
+                    if (!hasSummary?.value) await updateSummary().catch(() => {});
+                    const sent = await ch.send({ embeds: [embed], allowedMentions: { parse: [] } }).catch(err => console.error('[dashboard usage] Post failed:', err.message));
+                    if (sent) doc.messageId = sent.id;
+                }
+            }
+            await doc.save();
+            scheduleSummary();
+        } finally { visitLocks.delete(me.id); }
+    }
+
+    // Summary card: who has / hasn't used the site
+    let summaryTimer = null;
+    function scheduleSummary(delay = 60000) {
+        if (summaryTimer) return;
+        summaryTimer = setTimeout(() => { summaryTimer = null; updateSummary().catch(err => console.error('[dashboard usage] Summary failed:', err.message)); }, delay);
+    }
+    async function updateSummary() {
+        const ch = await usageChannel();
+        const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+        if (!ch || !guild) return;
+        const used = new Map((await DashboardUser.find({}).lean()).map(d => [d.userId, d]));
+        const alliances = await Alliance.find({}).lean();
+        const repIds = new Set(alliances.flatMap(a => a.theirRepIds || []));
+        const staff = [], reps = [];
+        for (const m of guild.members.cache.values()) {
+            if (m.user.bot) continue;
+            if (perms.isStaff(m)) staff.push(m);
+            else if (repIds.has(m.id) || m.roles.cache.has('1417866883750957188')) reps.push(m);
+        }
+        const leaders = staff.filter(m => perms.isLeadership(m));
+        const count = list => list.filter(m => used.has(m.id)).length;
+        const notYet = staff.filter(m => !used.has(m.id)).sort((a, b) => a.displayName.localeCompare(b.displayName));
+        const repsNotYet = reps.filter(m => !used.has(m.id)).length;
+        const week = Date.now() - 7 * 86400000;
+        const activeWeek = [...used.values()].filter(d => new Date(d.lastAt) >= week).length;
+        const totalVisits = [...used.values()].reduce((n, d) => n + (d.visits || 0), 0);
+
+        let notYetText = notYet.map(m => `<@${m.id}>`).join(' ');
+        if (notYetText.length > 1000) {
+            const shown = [];
+            for (const m of notYet) { if ((shown.join(' ') + ` <@${m.id}>`).length > 950) break; shown.push(`<@${m.id}>`); }
+            notYetText = `${shown.join(' ')} …and ${notYet.length - shown.length} more`;
+        }
+        const embed = new EmbedBuilder()
+            .setTitle('📊 Dashboard Usage')
+            .setDescription(`Who's using the website. Each person has their own card below — it updates every time they visit.\n🔗 ${BASE_URL}`)
+            .addFields(
+                { name: '👑 Leadership', value: `**${count(leaders)}** / ${leaders.length} have used it`, inline: true },
+                { name: '🛠️ Staff (all)', value: `**${count(staff)}** / ${staff.length} have used it`, inline: true },
+                { name: '🤝 Allied reps', value: `**${count(reps)}** / ${reps.length} have used it`, inline: true },
+                { name: '📅 Active this week', value: `**${activeWeek}** people`, inline: true },
+                { name: '🔁 Total visits', value: `**${totalVisits}**`, inline: true },
+                { name: '\u200b', value: '\u200b', inline: true },
+                { name: `⏳ Staff who haven't logged in yet (${notYet.length})`, value: notYetText || 'Everyone has logged in 🎉', inline: false },
+                { name: '⏳ Allied reps who haven\'t logged in yet', value: `${repsNotYet}`, inline: false }
+            )
+            .setColor(0xD16BE0)
+            .setFooter({ text: 'Kavià Dashboard — updates automatically' })
+            .setTimestamp();
+
+        const saved = await BotConfig.findOne({ key: 'dash_usage_summary' }).lean().catch(() => null);
+        const msg = saved?.value ? await ch.messages.fetch(saved.value).catch(() => null) : null;
+        if (msg) await msg.edit({ embeds: [embed] }).catch(() => {});
+        else {
+            const sent = await ch.send({ embeds: [embed], allowedMentions: { parse: [] } }).catch(() => null);
+            if (sent) await BotConfig.updateOne({ key: 'dash_usage_summary' }, { value: sent.id }, { upsert: true }).catch(() => {});
+        }
+    }
+    // Refresh the summary shortly after startup and then every few hours (people joining / leaving staff)
+    setTimeout(() => scheduleSummary(0), 3 * 60 * 1000);
+    setInterval(() => scheduleSummary(0), 6 * 60 * 60 * 1000).unref?.();
+
     // ─────────────────────────── Router ───────────────────────────
     async function handle(req, res) {
         const url = new URL(req.url, BASE_URL);
@@ -494,7 +615,10 @@ module.exports = function startDashboard(client, helpers = {}) {
         const lead = () => me.leadership;
         const sameSite = () => !((req.headers.origin && req.headers.origin !== new URL(BASE_URL).origin) || req.headers['x-kavia'] !== '1');
 
-        if (parts[0] === 'me' && req.method === 'GET') return send(res, 200, me);
+        if (parts[0] === 'me' && req.method === 'GET') {
+            recordVisit(me).catch(err => console.error('[dashboard usage]', err.message));
+            return send(res, 200, me);
+        }
 
         // ── Allied reps: only /api/rep/* and their own bridge sessions ──
         if (parts[0] === 'rep') {

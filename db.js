@@ -260,6 +260,16 @@ const repLeftAlertSchema = new mongoose.Schema({
     createdAt:    { type: Date, default: Date.now }
 });
 
+// Website dashboard usage — one row per person (their card in the usage channel)
+const dashboardUserSchema = new mongoose.Schema({
+    userId:    { type: String, required: true, unique: true },
+    kind:      { type: String, default: 'staff' },   // 'leadership' | 'staff' | 'rep'
+    visits:    { type: Number, default: 0 },
+    firstAt:   { type: Date, default: Date.now },
+    lastAt:    { type: Date, default: Date.now },
+    messageId: { type: String, default: null }
+});
+
 const Alliance            = mongoose.models.Alliance         || mongoose.model('Alliance', allianceSchema);
 const AllianceListMessage = mongoose.models.AllianceListMessage || mongoose.model('AllianceListMessage', allianceListMessageSchema);
 const DisciplinePending   = mongoose.models.DisciplinePending   || mongoose.model('DisciplinePending', disciplinePendingSchema);
@@ -278,6 +288,7 @@ const PayFollowUp            = mongoose.models.PayFollowUp            || mongoos
 const WeeklyStats            = mongoose.models.WeeklyStats            || mongoose.model('WeeklyStats', weeklyStatsSchema);
 const RepRequest             = mongoose.models.RepRequest             || mongoose.model('RepRequest', repRequestSchema);
 const BotConfig              = mongoose.models.BotConfig              || mongoose.model('BotConfig', botConfigSchema);
+const DashboardUser          = mongoose.models.DashboardUser          || mongoose.model('DashboardUser', dashboardUserSchema);
 const RepLeftAlert           = mongoose.models.RepLeftAlert           || mongoose.model('RepLeftAlert', repLeftAlertSchema);
 
 module.exports = {
@@ -300,5 +311,6 @@ module.exports = {
     WeeklyStats,
     RepRequest,
     BotConfig,
-    RepLeftAlert
+    RepLeftAlert,
+    DashboardUser
 };
