@@ -45,6 +45,9 @@ module.exports = function startDashboard(client, helpers = {}) {
         crypto.createHash('sha256').update(`kavia-dashboard:${process.env.TOKEN || crypto.randomBytes(32).toString('hex')}`).digest('hex');
     const REDIRECT_URI = `${BASE_URL}/callback`;
     const PAGE = fs.readFileSync(path.join(__dirname, 'index.html'));
+    // Alliances artwork (dashboard/logo.jpg) — falls back to the server icon if the file is missing
+    const LOGO_FILE = path.join(__dirname, 'logo.jpg');
+    const LOGO = fs.existsSync(LOGO_FILE) ? fs.readFileSync(LOGO_FILE) : null;
 
     // ── Sessions: signed cookie holding { uid, exp } ──
     const sign = data => crypto.createHmac('sha256', SECRET).update(data).digest('base64url');
@@ -426,6 +429,21 @@ module.exports = function startDashboard(client, helpers = {}) {
         const p = url.pathname;
 
         if (p === '/health') return send(res, 200, { ok: true });
+
+        // Server name + logo + banner for the page (public — the same things anyone sees in the Discord invite)
+        if (p === '/logo.jpg' && LOGO) {
+            res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+            return res.end(LOGO);
+        }
+        if (p === '/brand') {
+            const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+            return send(res, 200, {
+                name: guild?.name || 'Kavià',
+                icon: LOGO ? '/logo.jpg' : guild?.iconURL({ size: 256 }) || null,
+                banner: guild?.bannerURL({ size: 1024 }) || (LOGO ? '/logo.jpg' : null),
+                art: !!LOGO
+            }, { 'Cache-Control': 'public, max-age=300' });
+        }
 
         // Login with Discord
         if (p === '/login') {
