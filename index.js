@@ -763,6 +763,13 @@ client.once('ready', async () => {
     await perms.setupPermRoles(client);       // Staff Perms + Leadership Perms roles (creates them if missing)
     await ensureVerificationWelcome(client);  // creates channel, posts merged banner+verify message
     await client.commands.get('rep-request')?.ensurePanel?.(client); // #request-a-rep channel + panel
+
+    // Website dashboard (runs inside the bot — see dashboard/server.js for the Railway variables it needs)
+    try {
+        require('./dashboard/server')(client, { refreshRepLeftMessages, removeRepFromAlliance });
+    } catch (err) {
+        console.error('[dashboard] Failed to start:', err);
+    }
     startBannerDailyRefresh(client);
     startVerificationReminderLoop(client);
     startBlacklistWatchLoop(client);
