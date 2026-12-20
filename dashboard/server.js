@@ -11,6 +11,10 @@
 //  Who sees what:
 //    Staff Perms / [PR] | Staff Role → Overview, Alliances, Rep Activity (+ add notes, mark rep-left alerts seen)
 //    Leadership Perms / Administrator → everything, incl. Staff & Pay, Staff Bot, removing notes / reps
+//
+//  Actions like adding/editing alliances, strikes, rep requests and pay run through dashboard/bridge.js:
+//  the website presses the same slash commands and buttons as the logged-in person, through the bot's own
+//  handlers — so permissions, logs and DMs are exactly the same as in Discord.
 // ─────────────────────────────────────────────────────────────────────────────
 const http = require('http');
 const fs = require('fs');
@@ -20,10 +24,15 @@ const { EmbedBuilder } = require('discord.js');
 const mongoose = require('mongoose');
 const perms = require('../utils/perms');
 const db = require('../db');
+const bridge = require('./bridge');
 
 const ALLIANCE_GUILD_ID = '1385081586285940796';
 const LOG_CHANNEL_ID = '1462580398935642144';
 const SESSION_DAYS = 7;
+const PAY_REVIEW_CHANNEL_ID = '1560760489070432256';
+
+// Commands that post into "the channel you ran it in" — the website asks which channel
+const NEEDS_CHANNEL = new Set(['alliance-list-post']);
 
 module.exports = function startDashboard(client, helpers = {}) {
     const PORT = Number(process.env.PORT) || 3000;
@@ -96,6 +105,20 @@ module.exports = function startDashboard(client, helpers = {}) {
         return out;
     }
     const mentionIds = str => [...String(str || '').matchAll(/<@!?(\d+)>/g)].map(m => m[1]);
+
+    // Names for every <@user>, <@&role> and <#channel> in a bridge view, so the page can show them
+    async function decorate(view) {
+        const text = JSON.stringify(view);
+        const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+        const roles = {}, channels = {};
+        for (const [, id] of text.matchAll(/<@&(\d+)>/g)) { const r = guild?.roles.cache.get(id); roles[id] = r ? { name: r.name, color: r.hexColor } : { name: 'role' }; }
+        for (const [, id] of text.matchAll(/<#(\d+)>/g)) { const c = client.channels.cache.get(id); channels[id] = c?.name || 'channel'; }
+        return { ...view, users: await resolveUsers(mentionIds(text)), roles, channels };
+    }
+    const messageView = m => ({
+        channelId: m.channelId, messageId: m.id, content: m.content,
+        embeds: m.embeds.map(e => e.toJSON()), components: m.components.map(r => r.toJSON()), at: m.createdTimestamp
+    });
 
     // ── Staff bot database (same MongoDB cluster, different database) ──
     let staffDbName = process.env.STAFF_DB_NAME || null;
@@ -240,6 +263,7 @@ module.exports = function startDashboard(client, helpers = {}) {
             groupName: r.groupName, registered: r.registered, count: r.count, reason: r.reason,
             assigned: r.assigned || [], replaced: r.replaced || [], declinedBy: r.declinedBy, declineReason: r.declineReason,
             joins: (r.joins || []).map(j => ({ repId: j.repId, status: j.status, joinedAt: j.joinedAt })),
+            staffChannelId: r.staffChannelId || null, staffMessageId: r.staffMessageId || null,
             createdAt: r.createdAt
         };
     }
@@ -368,6 +392,34 @@ module.exports = function startDashboard(client, helpers = {}) {
         return { ok: true, note };
     }
 
+    // Same split as Discord: staff can run STAFF_COMMANDS, leadership can run everything
+    const staffCommands = helpers.staffCommands || new Set();
+    const canRun = (me, name) => me.leadership || staffCommands.has(name);
+
+    // The logged-in person's real Discord member (the bot acts as them)
+    async function memberOf(me) {
+        const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+        return guild.members.fetch(me.id);
+    }
+
+    // Real Discord messages the website may show + press buttons on:
+    //   • rep request staff cards (staff)  • pay review cards (leadership)
+    async function mirrorMessage(me, channelId, messageId) {
+        if (!/^\d+$/.test(String(channelId)) || !/^\d+$/.test(String(messageId))) return { status: 400, error: 'Bad message' };
+        let allowed = false;
+        if (channelId === PAY_REVIEW_CHANNEL_ID) {
+            if (!me.leadership) return { status: 403, error: 'Leadership only' };
+            allowed = true;
+        } else if (await RepRequest.exists({ staffChannelId: channelId, staffMessageId: messageId })) {
+            allowed = true;
+        }
+        if (!allowed) return { status: 403, error: 'That message can\'t be opened here.' };
+        const ch = await client.channels.fetch(channelId).catch(() => null);
+        const message = ch ? await ch.messages.fetch(messageId).catch(() => null) : null;
+        if (!message || message.author.id !== client.user.id) return { status: 404, error: 'Message not found — it may have been deleted.' };
+        return { message };
+    }
+
     // ─────────────────────────── Router ───────────────────────────
     async function handle(req, res) {
         const url = new URL(req.url, BASE_URL);
@@ -431,6 +483,68 @@ module.exports = function startDashboard(client, helpers = {}) {
             if (parts[0] === 'rep-activity') return send(res, 200, await apiRepActivity());
             if (parts[0] === 'staff-pay') return lead() ? send(res, 200, await apiStaffPay()) : fail(res, 403, 'Leadership only');
             if (parts[0] === 'staff-bot') return lead() ? send(res, 200, await apiStaffBot()) : fail(res, 403, 'Leadership only');
+
+            // ── Bridge: every slash command, forms, members, live sessions ──
+            if (parts[0] === 'commands' && !parts[1]) {
+                const list = [...client.commands.values()].filter(c => c.data).map(c => {
+                    const d = bridge.toJSON(c.data);
+                    const leadOnly = !staffCommands.has(d.name);
+                    const allianceOpt = (d.options || []).find(o => o.type === 3 && ['group_name', 'alliance', 'alliance_name', 'group'].includes(o.name))?.name || null;
+                    return { name: d.name, description: d.description, leadOnly, canUse: me.leadership || !leadOnly, allianceOpt };
+                }).sort((a, b) => a.name.localeCompare(b.name));
+                return send(res, 200, list);
+            }
+            if (parts[0] === 'commands' && parts[1]) {
+                const cmd = client.commands.get(parts[1]);
+                if (!cmd?.data) return fail(res, 404, 'Unknown command');
+                if (!canRun(me, parts[1])) return fail(res, 403, 'This command needs Leadership Perms.');
+                const data = bridge.toJSON(cmd.data);
+                const opt = o => ({ name: o.name, type: o.type, description: o.description, required: !!o.required, choices: o.choices || null, autocomplete: !!o.autocomplete, max_length: o.max_length || null, min_value: o.min_value ?? null, max_value: o.max_value ?? null, channel_types: o.channel_types || null });
+                return send(res, 200, {
+                    name: data.name, description: data.description, needsChannel: NEEDS_CHANNEL.has(data.name),
+                    options: (data.options || []).map(o => o.type === 1 ? { ...opt(o), options: (o.options || []).map(opt) } : opt(o))
+                });
+            }
+            if (parts[0] === 'autocomplete') {
+                const c = url.searchParams.get('command');
+                if (!client.commands.get(c) || !canRun(me, c)) return send(res, 200, []);
+                return send(res, 200, await bridge.autocomplete(client, await memberOf(me), c, url.searchParams.get('option'), url.searchParams.get('q') || '', url.searchParams.get('sub') || null));
+            }
+            if (parts[0] === 'members') {
+                const q = (url.searchParams.get('q') || '').toLowerCase().trim();
+                const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+                if (!guild || q.length < 1) return send(res, 200, []);
+                const hits = guild.members.cache.filter(m => !m.user.bot && (
+                    m.displayName.toLowerCase().includes(q) || m.user.username.toLowerCase().includes(q) || m.id === q))
+                    .first(20).map(m => ({ id: m.id, name: m.displayName, tag: m.user.tag, avatar: m.displayAvatarURL({ size: 64 }) }));
+                return send(res, 200, hits);
+            }
+            if (parts[0] === 'guild-meta') {
+                const guild = client.guilds.cache.get(ALLIANCE_GUILD_ID);
+                return send(res, 200, {
+                    roles: guild ? guild.roles.cache.filter(r => !r.managed && r.id !== guild.id).sort((a, b) => b.position - a.position).map(r => ({ id: r.id, name: r.name })) : [],
+                    channels: guild ? guild.channels.cache.filter(c => c.isTextBased?.() && !c.isThread?.()).sort((a, b) => a.rawPosition - b.rawPosition).map(c => ({ id: c.id, name: c.name })) : []
+                });
+            }
+            if (parts[0] === 'session' && parts[1]) {
+                const sess = bridge.getSession(parts[1], me.id);
+                return sess ? send(res, 200, await decorate(bridge.viewOf(sess))) : fail(res, 404, 'This expired — start again.');
+            }
+            if (parts[0] === 'mirror') {
+                const m = await mirrorMessage(me, url.searchParams.get('channel'), url.searchParams.get('message'));
+                return m.error ? fail(res, m.status, m.error) : send(res, 200, await decorate(messageView(m.message)));
+            }
+            if (parts[0] === 'pay-cards') {
+                if (!lead()) return fail(res, 403, 'Leadership only');
+                const ch = await client.channels.fetch(PAY_REVIEW_CHANNEL_ID).catch(() => null);
+                if (!ch) return send(res, 200, { cards: [] });
+                const msgs = await ch.messages.fetch({ limit: 100 }).catch(() => null);
+                const cards = [...(msgs?.values() || [])]
+                    .filter(m => m.author.id === client.user.id && m.components.some(r => r.components.some(c => c.customId?.startsWith('pay_') && !c.disabled)))
+                    .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+                    .map(messageView);
+                return send(res, 200, await decorate({ cards }));
+            }
             return fail(res, 404, 'Not found');
         }
 
@@ -444,6 +558,43 @@ module.exports = function startDashboard(client, helpers = {}) {
             else if (parts[0] === 'alliances' && parts[2] === 'notes' && parts[4] === 'remove') r = lead() ? await removeNote(me, parts[1], parts[3]) : { status: 403, error: 'Removing notes needs Leadership Perms.' };
             else if (parts[0] === 'rep-left' && parts[2] === 'aware') r = await alertAware(me, parts[1]);
             else if (parts[0] === 'rep-left' && parts[2] === 'remove') r = lead() ? await alertRemove(me, parts[1]) : { status: 403, error: 'Removing a rep needs Leadership Perms.' };
+            else if (parts[0] === 'run') {
+                const name = String(body.command || '');
+                if (!client.commands.get(name)) r = { status: 404, error: 'Unknown command' };
+                else if (!canRun(me, name)) r = { status: 403, error: 'This command needs Leadership Perms.' };
+                else if (NEEDS_CHANNEL.has(name) && !body.channelId) r = { status: 400, error: 'Pick the channel to post it in.' };
+                else {
+                    const member = await memberOf(me);
+                    const channelId = /^\d+$/.test(String(body.channelId || '')) ? String(body.channelId) : null;
+                    console.log(`[dashboard] ${me.tag} ran /${name}${body.values?.__sub ? ' ' + body.values.__sub : ''}${channelId ? ` in #${client.channels.cache.get(channelId)?.name || channelId}` : ''}`);
+                    const sess = await bridge.runCommand(client, member, name, body.values || {}, channelId);
+                    return send(res, 200, await decorate(bridge.viewOf(sess)));
+                }
+            }
+            else if (parts[0] === 'session' && parts[1] && (parts[2] === 'click' || parts[2] === 'modal')) {
+                const sess = bridge.getSession(parts[1], me.id);
+                if (!sess) r = { status: 404, error: 'This expired — start again.' };
+                else if (sess.running) r = { status: 409, error: 'Still working on the last step — give it a second.' };
+                else {
+                    sess.member = await memberOf(me);
+                    try {
+                        if (parts[2] === 'click') await bridge.clickWebMessage(sess, body.messageKey, body.customId, body.values);
+                        else await bridge.submitModal(sess, body.values || {});
+                    } catch (err) { return fail(res, 400, err.message); }
+                    return send(res, 200, await decorate(bridge.viewOf(sess)));
+                }
+            }
+            else if (parts[0] === 'mirror' && parts[1] === 'click') {
+                const m = await mirrorMessage(me, body.channelId, body.messageId);
+                if (m.error) r = { status: m.status, error: m.error };
+                else {
+                    try {
+                        console.log(`[dashboard] ${me.tag} pressed ${body.customId}`);
+                        const sess = await bridge.clickRealMessage(client, await memberOf(me), m.message, body.customId, body.values);
+                        return send(res, 200, await decorate(bridge.viewOf(sess)));
+                    } catch (err) { return fail(res, 400, err.message); }
+                }
+            }
             if (!r) return fail(res, 404, 'Not found');
             return r.ok ? send(res, 200, r) : fail(res, r.status || 400, r.error);
         }

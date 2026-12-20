@@ -766,7 +766,7 @@ client.once('ready', async () => {
 
     // Website dashboard (runs inside the bot — see dashboard/server.js for the Railway variables it needs)
     try {
-        require('./dashboard/server')(client, { refreshRepLeftMessages, removeRepFromAlliance });
+        require('./dashboard/server')(client, { refreshRepLeftMessages, removeRepFromAlliance, staffCommands: STAFF_COMMANDS });
     } catch (err) {
         console.error('[dashboard] Failed to start:', err);
     }

@@ -80,9 +80,9 @@ h2{font-size:16px;margin:0 0 12px}
 .user.gone .nm{color:var(--dim);text-decoration:line-through}
 
 .toolbar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
-input.search,select,textarea{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px 12px;font:inherit;outline:none}
+input.search,input[type=text],input[type=number],select,textarea{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px 12px;font:inherit;outline:none}
 input.search{flex:1;min-width:200px}
-input.search:focus,select:focus,textarea:focus{border-color:var(--accent)}
+input.search:focus,input[type=text]:focus,input[type=number]:focus,select:focus,textarea:focus{border-color:var(--accent)}
 textarea{width:100%;min-height:80px;resize:vertical}
 
 .btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);padding:8px 14px;border-radius:10px;font-size:14px;font-weight:600}
@@ -147,6 +147,76 @@ td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
 @media (max-width:820px){.toast{bottom:calc(92px + env(safe-area-inset-bottom))}}
 .toast.bad{border-color:#5c2b29;color:#ff8a83}
 .loading{color:var(--dim);padding:40px 0;text-align:center}
+
+/* Action panel (runs commands / shows bot replies) */
+.sheet-bg{position:fixed;inset:0;background:rgba(5,4,8,.72);backdrop-filter:blur(3px);z-index:30;display:flex;align-items:flex-start;justify-content:center;padding:5vh 16px;overflow-y:auto}
+.sheet{background:var(--panel);border:1px solid var(--line);border-radius:18px;width:100%;max-width:760px;box-shadow:0 24px 60px rgba(0,0,0,.5);margin-bottom:5vh}
+.sheet-head{display:flex;align-items:center;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel);border-radius:18px 18px 0 0;z-index:2}
+.sheet-head h2{margin:0;flex:1;font-size:17px}
+.sheet-body{padding:18px}
+.xbtn{background:var(--panel2);border:1px solid var(--line);color:var(--text);width:34px;height:34px;border-radius:10px;font-size:18px;line-height:1}
+@media (max-width:820px){.sheet-bg{padding:0}.sheet{border-radius:0;min-height:100%;margin:0;max-width:none}.sheet-head{border-radius:0}}
+
+.field{margin-bottom:14px}
+.field label{display:block;font-weight:600;font-size:14px;margin-bottom:4px}
+.field .help{color:var(--dim);font-size:12.5px;margin:-2px 0 6px}
+.field input[type=text],.field input[type=number],.field select,.field textarea{width:100%}
+.field .req{color:var(--bad);margin-left:3px}
+.pick{position:relative}
+.pick .drop{position:absolute;left:0;right:0;top:100%;margin-top:4px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;max-height:240px;overflow-y:auto;z-index:5;box-shadow:0 10px 26px rgba(0,0,0,.4)}
+.pick .drop button{display:flex;align-items:center;gap:8px;width:100%;background:none;border:0;color:var(--text);padding:8px 10px;text-align:left}
+.pick .drop button:hover{background:rgba(176,122,214,.14)}
+.pick .drop img{width:24px;height:24px;border-radius:50%}
+.pick .drop .sub{color:var(--dim);font-size:12px;margin-left:auto}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chips .chip button{background:none;border:0;color:inherit;padding:0 0 0 2px;font-size:14px;line-height:1}
+details.adv{margin:6px 0 14px;color:var(--mute);font-size:14px}
+details.adv summary{cursor:pointer}
+
+/* Discord-style messages */
+.dmsg{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.dmsg.thinking{color:var(--dim)}
+.dmsg .content{white-space:pre-wrap;word-break:break-word;line-height:1.5}
+.dmsg .content:empty{display:none}
+.embed{border-left:4px solid var(--accent2);background:var(--panel);border-radius:6px;padding:10px 14px;margin-top:8px;display:grid;grid-template-columns:1fr auto;gap:8px;max-width:620px}
+.embed .eauthor{font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px}
+.embed .eauthor img{width:22px;height:22px;border-radius:50%}
+.embed .etitle{font-weight:700;margin:2px 0}
+.embed .edesc{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.5}
+.embed .efields{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px 14px;margin-top:6px}
+.embed .efield{grid-column:1/-1}
+.embed .efield.inline{grid-column:auto}
+.embed .efield b{display:block;font-size:13px}
+.embed .efield div{white-space:pre-wrap;word-break:break-word;font-size:14px;color:var(--mute)}
+.embed .eimg{max-width:100%;border-radius:6px;margin-top:8px;grid-column:1/-1}
+.embed .ethumb{width:72px;height:72px;border-radius:6px;object-fit:cover}
+.embed .efoot{font-size:12px;color:var(--dim);margin-top:6px;grid-column:1/-1}
+.crow{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.dbtn{border:0;border-radius:8px;padding:8px 14px;font-weight:600;font-size:14px;color:#fff;display:inline-flex;align-items:center;gap:6px}
+.dbtn.s1{background:#5865F2}.dbtn.s2{background:#4e505a}.dbtn.s3{background:#248046}.dbtn.s4{background:#da373c}.dbtn.s5{background:#4e505a;text-decoration:none}
+.dbtn:disabled{opacity:.45;cursor:not-allowed}
+.dbtn img.emo,.md img.emo,img.emo{display:inline-block;width:20px;height:20px;vertical-align:-4px}
+.dsel{display:flex;gap:8px;width:100%;flex-wrap:wrap}
+.dsel select{flex:1;min-width:200px}
+.dsel .checks{flex:1 1 100%;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:6px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px}
+.dsel .checks label{display:flex;gap:8px;align-items:flex-start;font-size:14px}
+.md .ment{background:rgba(88,101,242,.25);color:#c9cdfb;border-radius:4px;padding:0 3px}
+.md code{background:var(--panel2);border-radius:4px;padding:1px 5px;font-size:13px}
+.md pre{background:var(--panel2);border-radius:8px;padding:10px;overflow-x:auto;white-space:pre-wrap}
+.md blockquote{border-left:3px solid var(--line);margin:4px 0;padding-left:10px;color:var(--mute)}
+.md h1,.md h2,.md h3{margin:6px 0 2px}
+.md .subtext{font-size:12px;color:var(--dim)}
+.modalform{border:1px solid var(--accent2);border-radius:14px;padding:16px;margin-bottom:12px;background:var(--bg)}
+.modalform h3{margin:0 0 12px}
+.cmdgrid{grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
+.cmd{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;text-align:left;color:var(--text);width:100%}
+.cmd:hover{border-color:var(--accent)}
+.cmd:disabled{opacity:.45;cursor:not-allowed}
+.cmd b{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px}
+.cmd p{margin:6px 0 0;color:var(--mute);font-size:13px}
+.quick{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.spinner{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes spin{to{transform:rotate(360deg)}}
 </style>
 </head>
 <body>
@@ -237,13 +307,14 @@ const PAGES = [
   { key: 'overview', label: 'Overview', ic: '🏠' },
   { key: 'alliances', label: 'Alliances', ic: '🤝' },
   { key: 'reps', label: 'Rep Activity', ic: '🚪' },
+  { key: 'commands', label: 'Commands', ic: '⚡' },
   { key: 'pay', label: 'Staff & Pay', ic: '💰', lead: true },
   { key: 'staff', label: 'Staff Bot', ic: '🗂️', lead: true }
 ];
 function renderNav(active) {
   const items = PAGES.filter(p => !p.lead || ME.leadership);
   $('#navItems').innerHTML = items.map(p => `<button class="navbtn${p.key === active ? ' on' : ''}" data-go="${p.key}"><span class="ic">${p.ic}</span>${p.label}${p.lead ? '<span class="lock">Leadership</span>' : ''}</button>`).join('');
-  $('#bottomNav').innerHTML = items.map(p => `<button class="${p.key === active ? 'on' : ''}" data-go="${p.key}"><span class="ic">${p.ic}</span>${p.label.replace('Rep Activity', 'Reps').replace('Staff & Pay', 'Pay')}</button>`).join('');
+  $('#bottomNav').innerHTML = items.map(p => `<button class="${p.key === active ? 'on' : ''}" data-go="${p.key}"><span class="ic">${p.ic}</span>${p.label.replace('Rep Activity', 'Reps').replace('Staff & Pay', 'Pay').replace('Commands', 'Cmds')}</button>`).join('');
 }
 document.addEventListener('click', e => {
   const go = e.target.closest('[data-go]');
@@ -265,6 +336,7 @@ async function route() {
     else if (page === 'alliances') await pageAlliances(view);
     else if (page === 'alliance') await pageAlliance(view, decodeURIComponent(arg || ''));
     else if (page === 'reps') await pageReps(view);
+    else if (page === 'commands') await pageCommands(view);
     else if (page === 'pay' && ME.leadership) await pagePay(view);
     else if (page === 'staff' && ME.leadership) await pageStaff(view);
     else await pageOverview(view);
@@ -302,7 +374,7 @@ let allianceFilter = { q: '', team: '', flag: '' };
 async function pageAlliances(view) {
   const d = await api('alliances');
   view.innerHTML = `
-    <h1>Alliances</h1><p class="sub">${plural(d.alliances.length, 'alliance')}. Tap one for reps, strikes, notes and history.</p>
+    <div class="row between wrap"><h1>Alliances</h1>${canCmd('alliance-add') ? '<button class="btn primary" data-cmd="alliance-add">➕ Add alliance</button>' : ''}</div><p class="sub">${plural(d.alliances.length, 'alliance')}. Tap one for reps, strikes, notes and history.</p>
     <div class="toolbar">
       <input class="search" id="aq" placeholder="Search alliances or reps…" value="${h(allianceFilter.q)}">
       <select id="at"><option value="">All teams</option>${[1,2,3,4,5].map(t => `<option value="${t}" ${allianceFilter.team == t ? 'selected' : ''}>Team ${t}</option>`).join('')}<option value="none" ${allianceFilter.team === 'none' ? 'selected' : ''}>No team</option></select>
@@ -347,6 +419,7 @@ async function pageAlliance(view, name) {
     <div class="row between wrap"><h1>${h(a.name)}</h1><div class="row">${teamChip(a.team)}${a.section ? `<span class="chip">${h(a.section)}</span>` : ''}</div></div>
     <p class="sub">Added ${fmtDate(a.addedAt)}${a.addedBy ? ` by ${user(a.addedBy)}` : ''}</p>
     <div class="links">${link(a.discordLink, 'Their Discord')}${link(a.robloxLink, 'Roblox group')}${link(a.allianceServerLink, 'Alliance server')}</div>
+    <div class="quick">${allianceQuick(a.name)}</div>
     <div class="grid two" style="margin-top:18px">
       <div class="card"><h2>Their reps</h2>${a.theirRepIds.map(id => `<div class="item">${user(id, { hub: true })}${USERS[id]?.inHub === false ? ' <span class="chip warn">Not in hub</span>' : ''}</div>`).join('') || '<div class="empty">No reps listed</div>'}</div>
       <div class="card"><h2>Kavià reps</h2>${a.ourRepIds.map(id => `<div class="item">${user(id, { hub: true })}${USERS[id]?.inHub === false ? ' <span class="chip warn">Not in hub</span>' : ''}</div>`).join('') || '<div class="empty">No Kavià reps</div>'}</div>
@@ -429,7 +502,8 @@ function requestItem(r) {
   if (r.movedTo) bits.push(`Moved to Team ${h(r.movedTo)}`);
   if (r.declineReason) bits.push(`Declined: ${h(r.declineReason)}`);
   return `<div class="item"><div class="top"><b>${h(REQ_TYPE[r.type] || r.type)}</b><span class="chip ${cls}">${h(label)}</span><a data-alliance="${h(r.groupName)}" href="javascript:void 0">${h(r.groupName)}</a><span class="dim small">${r.count > 1 ? `${r.count} reps · ` : ''}${ago(r.createdAt)}</span></div>
-    <div class="body">Asked by ${h(USERS[r.requesterId]?.name || r.requesterId)}${bits.length ? '\n' + bits.join('\n') : ''}</div></div>`;
+    <div class="body">Asked by ${h(USERS[r.requesterId]?.name || r.requesterId)}${bits.length ? '\n' + bits.join('\n') : ''}</div>
+    ${r.staffMessageId ? `<div class="acts"><button class="btn sm" data-mirror="${h(r.staffChannelId)}/${h(r.staffMessageId)}" data-title="${h(REQ_TYPE[r.type] || 'Rep request')} — ${h(r.groupName)}">🗂️ Open staff card</button></div>` : ''}</div>`;
 }
 let repsTab = 'left', repsOpenOnly = true;
 async function pageReps(view) {
@@ -497,10 +571,11 @@ async function pagePay(view) {
         ${top.length ? `<h2 style="margin-top:18px">Most active staff this week</h2>${top.map(([who, n]) => `<div class="item row between"><span>${h(who)}</span><b>${n}</b></div>`).join('')}` : ''}`;
     }
     view.innerHTML = `
-      <h1>Staff & Pay</h1><p class="sub">Pay from the last /pay-calculate, saved Roblox usernames and weekly stats.</p>
-      <div class="tabs">${[['pay', '💰 Pay'], ['names', '🎮 Roblox usernames'], ['follow', '⏳ Follow-ups'], ['stats', '📊 Weekly stats']].map(([k, l]) => `<button class="${payTab === k ? 'on' : ''}" data-ptab="${k}">${l}</button>`).join('')}</div>
-      <div class="card">${body}</div>`;
+      <div class="row between wrap"><h1>Staff & Pay</h1>${canCmd('pay-calculate') ? '<button class="btn primary" data-cmd="pay-calculate">🧮 Run /pay-calculate</button>' : ''}</div><p class="sub">Pay from the last /pay-calculate, review cards, saved Roblox usernames and weekly stats.</p>
+      <div class="tabs">${[['pay', '💰 Pay'], ['cards', '🗂️ Review cards'], ['names', '🎮 Roblox usernames'], ['follow', '⏳ Follow-ups'], ['stats', '📊 Weekly stats']].map(([k, l]) => `<button class="${payTab === k ? 'on' : ''}" data-ptab="${k}">${l}</button>`).join('')}</div>
+      <div class="card" id="paybody">${payTab === 'cards' ? '<div class="loading">Loading review cards…</div>' : body}</div>`;
     view.querySelectorAll('[data-ptab]').forEach(b => b.onclick = () => { payTab = b.dataset.ptab; draw(); });
+    if (payTab === 'cards') loadPayCards($('#paybody'));
   };
   draw();
 }
@@ -554,6 +629,375 @@ async function pageStaff(view) {
   draw();
 }
 
+// ═══════════════ Commands, forms and bot replies ═══════════════
+let COMMANDS = null;
+const canCmd = name => !!COMMANDS?.find(c => c.name === name && c.canUse);
+const allianceOptName = c => c.allianceOpt;
+let GUILD = null;
+async function guildMeta() { if (!GUILD) GUILD = await api('guild-meta'); return GUILD; }
+
+function allianceQuick(name) {
+  if (!COMMANDS) return '';
+  const order = ['alliance-edit', 'alliance-discipline', 'warn', 'checkin', 'topost', 'alliance-notes', 'alliance-history', 'alliance-strikes'];
+  const label = { 'alliance-edit': '✏️ Edit', 'alliance-discipline': '⚖️ Strike / Terminate', warn: '⚠️ Warn', checkin: '📋 Check-in', topost: '📣 To-post', 'alliance-notes': '📝 Notes', 'alliance-history': '🕘 History', 'alliance-strikes': '📊 Strikes' };
+  const list = COMMANDS.filter(c => c.canUse && c.allianceOpt).sort((a, b) => (order.indexOf(a.name) + 1 || 99) - (order.indexOf(b.name) + 1 || 99));
+  return list.map(c => `<button class="btn sm" data-cmd="${h(c.name)}" data-prefill="${h(JSON.stringify({ [c.allianceOpt]: name }))}">${label[c.name] || '/' + h(c.name)}</button>`).join('');
+}
+
+// Delegated clicks: open command forms and mirrored cards from anywhere
+document.addEventListener('click', e => {
+  const c = e.target.closest('[data-cmd]');
+  if (c) { e.preventDefault(); openCommand(c.dataset.cmd, c.dataset.prefill ? JSON.parse(c.dataset.prefill) : {}); return; }
+  const m = e.target.closest('[data-mirror]');
+  if (m) { e.preventDefault(); const [ch, msg] = m.dataset.mirror.split('/'); openMirror(ch, msg, m.dataset.title); }
+});
+
+async function pageCommands(view) {
+  if (!COMMANDS) COMMANDS = await api('commands');
+  let q = '';
+  view.innerHTML = `<h1>Commands</h1><p class="sub">Everything the bot can do. It runs exactly like the slash command in Discord — as you, with the same permissions and logs.</p>
+    <div class="toolbar"><input class="search" id="cq" placeholder="Search commands…"></div><div class="grid cmdgrid" id="clist"></div>`;
+  const draw = () => {
+    const list = COMMANDS.filter(c => !q || c.name.includes(q) || (c.description || '').toLowerCase().includes(q));
+    $('#clist').innerHTML = list.map(c => `<button class="cmd" data-cmd="${h(c.name)}" ${c.canUse ? '' : 'disabled title="Needs Leadership Perms"'}><div class="row between"><b>/${h(c.name)}</b>${c.leadOnly ? '<span class="chip">Leadership</span>' : ''}</div><p>${h(c.description || '')}</p></button>`).join('') || '<div class="empty">No commands match.</div>';
+  };
+  draw();
+  $('#cq').oninput = e => { q = e.target.value.toLowerCase().trim(); draw(); };
+}
+
+// ── Discord markdown (safe: everything is escaped first) ──
+function md(text, ctx = {}) {
+  if (!text) return '';
+  let t = h(text);
+  const blocks = [];
+  t = t.replace(/```(?:\w+\n)?([\s\S]*?)```/g, (_, code) => { blocks.push(`<pre>${code}</pre>`); return `\u0000${blocks.length - 1}\u0000`; });
+  t = t.replace(/`([^`\n]+)`/g, (_, code) => { blocks.push(`<code>${code}</code>`); return `\u0000${blocks.length - 1}\u0000`; });
+  t = t.replace(/&lt;(a?):(\w+):(\d+)&gt;/g, (_, a, n, id) => `<img class="emo" alt=":${n}:" src="https://cdn.discordapp.com/emojis/${id}.${a ? 'gif' : 'webp'}?size=48">`);
+  t = t.replace(/&lt;@!?(\d+)&gt;/g, (_, id) => `<span class="ment">@${h(ctx.users?.[id]?.name || USERS[id]?.name || 'user')}</span>`);
+  t = t.replace(/&lt;@&amp;(\d+)&gt;/g, (_, id) => `<span class="ment">@${h(ctx.roles?.[id]?.name || 'role')}</span>`);
+  t = t.replace(/&lt;#(\d+)&gt;/g, (_, id) => `<span class="ment">#${h(ctx.channels?.[id] || 'channel')}</span>`);
+  t = t.replace(/&lt;t:(\d+)(?::([tTdDfFR]))?&gt;/g, (_, ts, f) => { const d = new Date(ts * 1000); return `<span class="ment">${f === 'R' ? ago(d) : f === 'd' || f === 'D' ? fmtDate(d) : fmtTime(d)}</span>`; });
+  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, l, u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${l}</a>`);
+  t = t.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, u) => `${pre}<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
+  t = t.replace(/\*\*\*([^*]+)\*\*\*/g, '<b><i>$1</i></b>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/__([^_]+)__/g, '<u>$1</u>')
+       .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\w)/g, '$1<i>$2</i>').replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<i>$2</i>').replace(/~~([^~]+)~~/g, '<s>$1</s>');
+  t = t.split('\n').map(line => {
+    if (/^-# /.test(line)) return `<span class="subtext">${line.slice(3)}</span>`;
+    if (/^### /.test(line)) return `<h3>${line.slice(4)}</h3>`;
+    if (/^## /.test(line)) return `<h2>${line.slice(3)}</h2>`;
+    if (/^# /.test(line)) return `<h1>${line.slice(2)}</h1>`;
+    if (/^&gt; /.test(line)) return `<blockquote>${line.slice(5)}</blockquote>`;
+    return line;
+  }).join('\n').replace(/<\/(h1|h2|h3|blockquote)>\n/g, '</$1>');
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[i]);
+}
+const emojiHtml = e => !e ? '' : e.id ? `<img class="emo" alt="" src="https://cdn.discordapp.com/emojis/${h(e.id)}.${e.animated ? 'gif' : 'webp'}?size=48">` : h(e.name || '');
+const hex = n => n == null ? 'var(--accent2)' : '#' + Number(n).toString(16).padStart(6, '0');
+
+function renderEmbed(e, ctx) {
+  const imgOk = u => /^https:\/\/(cdn|media)\.discordapp\.(com|net)\//.test(u || '');
+  return `<div class="embed" style="border-left-color:${hex(e.color)}"><div>
+    ${e.author?.name ? `<div class="eauthor">${imgOk(e.author.icon_url) ? `<img src="${h(e.author.icon_url)}" alt="">` : ''}${h(e.author.name)}</div>` : ''}
+    ${e.title ? `<div class="etitle md">${e.url ? `<a href="${h(e.url)}" target="_blank" rel="noopener noreferrer">${md(e.title, ctx)}</a>` : md(e.title, ctx)}</div>` : ''}
+    ${e.description ? `<div class="edesc md">${md(e.description, ctx)}</div>` : ''}
+    ${e.fields?.length ? `<div class="efields">${e.fields.map(f => `<div class="efield${f.inline ? ' inline' : ''}"><b class="md">${md(f.name, ctx)}</b><div class="md">${md(f.value, ctx)}</div></div>`).join('')}</div>` : ''}
+    </div>${imgOk(e.thumbnail?.url) ? `<img class="ethumb" src="${h(e.thumbnail.url)}" alt="">` : '<span></span>'}
+    ${imgOk(e.image?.url) ? `<img class="eimg" src="${h(e.image.url)}" alt="">` : ''}
+    ${e.footer?.text || e.timestamp ? `<div class="efoot">${h(e.footer?.text || '')}${e.footer?.text && e.timestamp ? ' • ' : ''}${e.timestamp ? fmtTime(e.timestamp) : ''}</div>` : ''}</div>`;
+}
+
+// A message with its buttons/menus. `where` says who handles clicks: {session, key} or {mirror:{channelId,messageId}}
+function renderMessage(m, ctx, where) {
+  const comps = (m.components || []).map((row, ri) => {
+    const items = (row.components || []).map((c, ci) => {
+      const ref = `data-c="${ri}.${ci}"`;
+      if (c.type === 2) {
+        if (c.style === 5 && c.url) return `<a class="dbtn s5" href="${h(c.url)}" target="_blank" rel="noopener noreferrer">${emojiHtml(c.emoji)}${h(c.label || '')} ↗</a>`;
+        if (c.style === 6) return '';
+        return `<button class="dbtn s${c.style || 2}" ${ref} ${c.disabled ? 'disabled' : ''}>${emojiHtml(c.emoji)}${h(c.label || '')}</button>`;
+      }
+      if (c.type === 3) {
+        const multi = (c.max_values || 1) > 1;
+        if (multi) return `<div class="dsel" ${ref}><div class="checks">${(c.options || []).map(o => `<label><input type="checkbox" value="${h(o.value)}" ${o.default ? 'checked' : ''} ${c.disabled ? 'disabled' : ''}><span>${emojiHtml(o.emoji)} ${h(o.label)}${o.description ? `<br><span class="dim small">${h(o.description)}</span>` : ''}</span></label>`).join('')}</div><button class="btn sm primary" data-go-sel ${c.disabled ? 'disabled' : ''}>Choose</button></div>`;
+        return `<div class="dsel" ${ref}><select ${c.disabled ? 'disabled' : ''}><option value="">${h(c.placeholder || 'Choose…')}</option>${(c.options || []).map(o => `<option value="${h(o.value)}">${h(o.label)}${o.description ? ' — ' + h(o.description) : ''}</option>`).join('')}</select><button class="btn sm primary" data-go-sel ${c.disabled ? 'disabled' : ''}>Choose</button></div>`;
+      }
+      if (c.type === 5 || c.type === 7) return `<div class="dsel" ${ref}><div style="flex:1;min-width:220px">${memberPickerHtml(c.max_values || 1, c.placeholder || 'Search members…')}</div><button class="btn sm primary" data-go-sel ${c.disabled ? 'disabled' : ''}>Choose</button></div>`;
+      if (c.type === 6 || c.type === 8) return `<div class="dsel" ${ref} data-kind="${c.type === 6 ? 'roles' : 'channels'}" data-max="${c.max_values || 1}"><select ${(c.max_values || 1) > 1 ? 'multiple size="6"' : ''}><option value="">Loading…</option></select><button class="btn sm primary" data-go-sel ${c.disabled ? 'disabled' : ''}>Choose</button></div>`;
+      return '';
+    }).join('');
+    return items ? `<div class="crow">${items}</div>` : '';
+  }).join('');
+  return `<div class="dmsg${m.thinking ? ' thinking' : ''}" data-where='${h(JSON.stringify(where))}'>
+    ${m.thinking && !m.content ? '<span class="spinner"></span>Thinking…' : ''}
+    <div class="content md">${md(m.content, ctx)}</div>
+    ${(m.embeds || []).map(e => renderEmbed(e, ctx)).join('')}
+    ${m.note ? `<div class="dim small" style="margin-top:6px">${h(m.note)}</div>` : ''}${comps}</div>`;
+}
+
+// ── Member / role / channel pickers ──
+function memberPickerHtml(max, placeholder) {
+  return `<div class="pick" data-max="${max}"><input type="text" placeholder="${h(placeholder)}" autocomplete="off"><div class="drop hidden"></div><div class="chips"></div></div>`;
+}
+function bindMemberPickers(root) {
+  root.querySelectorAll('.pick:not(.ac):not([data-bound])').forEach(p => {
+    p.dataset.bound = '1';
+    const input = p.querySelector('input'), drop = p.querySelector('.drop'), chips = p.querySelector('.chips');
+    const max = Number(p.dataset.max) || 1;
+    p.values = [];
+    const draw = () => { chips.innerHTML = p.values.map(v => `<span class="chip">${h(v.name)}<button type="button" data-rm="${h(v.id)}">×</button></span>`).join(''); };
+    p.setValue = list => { p.values = list.slice(0, max); draw(); };
+    chips.onclick = e => { const b = e.target.closest('[data-rm]'); if (b) { p.values = p.values.filter(v => v.id !== b.dataset.rm); draw(); } };
+    let timer;
+    input.oninput = () => {
+      clearTimeout(timer);
+      const q = input.value.trim();
+      if (!q) { drop.classList.add('hidden'); return; }
+      timer = setTimeout(async () => {
+        const list = await api('members?q=' + encodeURIComponent(q)).catch(() => []);
+        drop.innerHTML = list.map(m => `<button type="button" data-id="${h(m.id)}" data-name="${h(m.name)}">${m.avatar ? `<img src="${h(m.avatar)}" alt="">` : ''}${h(m.name)}<span class="sub">${h(m.tag)}</span></button>`).join('') || '<div class="dim small" style="padding:10px">Nobody found</div>';
+        drop.classList.remove('hidden');
+      }, 200);
+    };
+    drop.onclick = e => {
+      const b = e.target.closest('[data-id]'); if (!b) return;
+      if (!p.values.some(v => v.id === b.dataset.id)) { if (max === 1) p.values = []; if (p.values.length < max) p.values.push({ id: b.dataset.id, name: b.dataset.name }); }
+      input.value = ''; drop.classList.add('hidden'); draw();
+    };
+    input.onblur = () => setTimeout(() => drop.classList.add('hidden'), 200);
+  });
+}
+async function fillGuildSelects(root) {
+  const sels = root.querySelectorAll('[data-kind] select, select[data-kind]');
+  if (!sels.length) return;
+  const g = await guildMeta();
+  sels.forEach(sel => {
+    const kind = sel.dataset.kind || sel.closest('[data-kind]').dataset.kind;
+    const keep = sel.dataset.optional === '1';
+    sel.innerHTML = (sel.multiple ? '' : `<option value="">${keep ? '— none —' : 'Choose…'}</option>`) + g[kind].map(x => `<option value="${h(x.id)}">${kind === 'channels' ? '#' : '@'}${h(x.name)}</option>`).join('');
+  });
+}
+
+// ── Command form ──
+const OPT = { SUB: 1, STRING: 3, INTEGER: 4, BOOLEAN: 5, USER: 6, CHANNEL: 7, ROLE: 8, MENTIONABLE: 9, NUMBER: 10, ATTACHMENT: 11 };
+function optionField(o, prefill) {
+  const label = `<label>${h(o.name.replace(/_/g, ' '))}${o.required ? '<span class="req">*</span>' : ''}</label>${o.description ? `<div class="help">${h(o.description)}</div>` : ''}`;
+  const v = prefill[o.name] ?? '';
+  let input;
+  if (o.choices?.length) input = `<select name="${h(o.name)}"><option value="">${o.required ? 'Choose…' : '— none —'}</option>${o.choices.map(c => `<option value="${h(c.value)}" ${String(c.value) === String(v) ? 'selected' : ''}>${h(c.name)}</option>`).join('')}</select>`;
+  else if (o.type === OPT.BOOLEAN) input = `<select name="${h(o.name)}"><option value="">${o.required ? 'Choose…' : '— none —'}</option><option value="true">Yes</option><option value="false">No</option></select>`;
+  else if (o.type === OPT.USER || o.type === OPT.MENTIONABLE) input = memberPickerHtml(1, 'Search members…').replace('class="pick"', `class="pick" data-name="${h(o.name)}"`);
+  else if (o.type === OPT.CHANNEL) input = `<select name="${h(o.name)}" data-kind="channels" data-optional="${o.required ? 0 : 1}"><option>Loading…</option></select>`;
+  else if (o.type === OPT.ROLE) input = `<select name="${h(o.name)}" data-kind="roles" data-optional="${o.required ? 0 : 1}"><option>Loading…</option></select>`;
+  else if (o.type === OPT.INTEGER || o.type === OPT.NUMBER) input = `<input type="number" name="${h(o.name)}" value="${h(v)}" ${o.type === OPT.INTEGER ? 'step="1"' : 'step="any"'} ${o.min_value != null ? `min="${o.min_value}"` : ''} ${o.max_value != null ? `max="${o.max_value}"` : ''}>`;
+  else if (o.type === OPT.ATTACHMENT) input = `<div class="dim small">File uploads aren't supported on the website — use Discord for this one.</div>`;
+  else if (o.autocomplete) input = `<div class="pick ac" data-opt="${h(o.name)}"><input type="text" name="${h(o.name)}" value="${h(v)}" autocomplete="off" placeholder="Start typing…"><div class="drop hidden"></div></div>`;
+  else input = (o.max_length || 0) > 200 ? `<textarea name="${h(o.name)}" maxlength="${o.max_length}">${h(v)}</textarea>` : `<input type="text" name="${h(o.name)}" value="${h(v)}" ${o.max_length ? `maxlength="${o.max_length}"` : ''}>`;
+  return `<div class="field" data-type="${o.type}" data-opt="${h(o.name)}">${label}${input}</div>`;
+}
+function bindAutocomplete(root, command, getSub) {
+  root.querySelectorAll('.pick.ac:not([data-bound])').forEach(p => {
+    p.dataset.bound = '1';
+    const input = p.querySelector('input'), drop = p.querySelector('.drop');
+    let timer;
+    const load = () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const list = await api(`autocomplete?command=${encodeURIComponent(command)}&option=${encodeURIComponent(p.dataset.opt)}&q=${encodeURIComponent(input.value)}${getSub() ? '&sub=' + encodeURIComponent(getSub()) : ''}`).catch(() => []);
+        drop.innerHTML = list.map(c => `<button type="button" data-v="${h(c.value)}">${h(c.name)}</button>`).join('');
+        drop.classList.toggle('hidden', !list.length);
+      }, 150);
+    };
+    input.oninput = load; input.onfocus = load;
+    drop.onclick = e => { const b = e.target.closest('[data-v]'); if (b) { input.value = b.dataset.v; drop.classList.add('hidden'); } };
+    input.onblur = () => setTimeout(() => drop.classList.add('hidden'), 200);
+  });
+}
+
+// ── The panel ──
+let PANEL = null;
+function openPanel(title) {
+  closePanel();
+  const bg = document.createElement('div');
+  bg.className = 'sheet-bg';
+  bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="sheet-head"><h2>${h(title)}</h2><button class="xbtn" aria-label="Close">×</button></div><div class="sheet-body"></div></div>`;
+  document.body.appendChild(bg);
+  document.body.style.overflow = 'hidden';
+  PANEL = { bg, body: bg.querySelector('.sheet-body'), session: null, ctx: {}, poll: null, changed: false };
+  bg.querySelector('.xbtn').onclick = closePanel;
+  bg.addEventListener('mousedown', e => { if (e.target === bg) closePanel(); });
+  return PANEL;
+}
+function closePanel() {
+  if (!PANEL) return;
+  clearTimeout(PANEL.poll);
+  const changed = PANEL.changed;
+  PANEL.bg.remove();
+  PANEL = null;
+  document.body.style.overflow = '';
+  if (changed) route();   // refresh the page behind it
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && PANEL) closePanel(); });
+
+async function openCommand(name, prefill = {}) {
+  const P = openPanel('/' + name);
+  P.body.innerHTML = '<div class="loading">Loading…</div>';
+  let d;
+  try { d = await api('commands/' + encodeURIComponent(name)); } catch (err) { P.body.innerHTML = `<div class="err">${h(err.message)}</div>`; return; }
+  const subs = d.options.filter(o => o.type === OPT.SUB);
+  let sub = subs.length ? (prefill.__sub || subs[0].name) : null;
+  const drawForm = () => {
+    const opts = sub ? subs.find(s => s.name === sub).options : d.options;
+    P.body.innerHTML = `<p class="muted" style="margin-top:0">${h(d.description || '')}</p>
+      <form id="cmdForm">
+        ${subs.length ? `<div class="field"><label>What do you want to do?</label><div class="tabs">${subs.map(s => `<button type="button" class="${s.name === sub ? 'on' : ''}" data-sub="${h(s.name)}">${h(s.name)}</button>`).join('')}</div><div class="help">${h(subs.find(s => s.name === sub).description || '')}</div></div>` : ''}
+        ${opts.map(o => optionField(o, prefill)).join('') || '<p class="dim">No options — just press Run.</p>'}
+        ${d.needsChannel ? `<div class="field"><label>Channel to post it in<span class="req">*</span></label><select name="__channel" data-kind="channels"><option>Loading…</option></select></div>`
+          : `<details class="adv"><summary>Advanced: run it in a channel</summary><div class="field" style="margin-top:10px"><div class="help">Only needed for commands that post "in this channel". Leave empty and anything it posts shows here.</div><select name="__channel" data-kind="channels" data-optional="1"><option>Loading…</option></select></div></details>`}
+        <div class="row between wrap"><span class="dim small">Runs as you, exactly like the Discord command.</span><button class="btn primary" type="submit">▶ Run /${h(name)}${sub ? ' ' + h(sub) : ''}</button></div>
+      </form>`;
+    P.body.querySelectorAll('[data-sub]').forEach(b => b.onclick = () => { sub = b.dataset.sub; drawForm(); });
+    bindMemberPickers(P.body); bindAutocomplete(P.body, name, () => sub); fillGuildSelects(P.body);
+    $('#cmdForm').onsubmit = async e => {
+      e.preventDefault();
+      const values = sub ? { __sub: sub } : {};
+      let missing = null;
+      P.body.querySelectorAll('#cmdForm .field[data-opt]').forEach(f => {
+        const o = opts.find(x => x.name === f.dataset.opt); if (!o) return;
+        let v;
+        const pick = f.querySelector('.pick:not(.ac)');
+        if (pick) v = pick.values?.[0]?.id; else v = f.querySelector('[name]')?.value?.trim();
+        if (v) values[o.name] = v; else if (o.required && !missing) missing = o.name;
+      });
+      if (missing) return toast(`Fill in "${missing.replace(/_/g, ' ')}" first`, true);
+      const channelId = P.body.querySelector('[name=__channel]')?.value || '';
+      if (d.needsChannel && !channelId) return toast('Pick the channel to post it in', true);
+      const btn = e.submitter; if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Running…'; }
+      try {
+        const v = await api('run', { method: 'POST', body: { command: name, values, channelId } });
+        P.changed = true;
+        showSession(v);
+      } catch (err) { toast(err.message, true); if (btn) { btn.disabled = false; btn.textContent = `▶ Run /${name}`; } }
+    };
+  };
+  drawForm();
+}
+
+async function openMirror(channelId, messageId, title) {
+  const P = openPanel(title || 'Card');
+  P.body.innerHTML = '<div class="loading">Loading…</div>';
+  try {
+    const m = await api(`mirror?channel=${channelId}&message=${messageId}`);
+    P.mirror = { channelId, messageId };
+    P.mirrorView = m;
+    P.ctx = m;
+    P.body.innerHTML = `<p class="dim small" style="margin-top:0">This is the live card from Discord — buttons here press the real buttons.</p><div id="mirrorBox">${renderMessage(m, m, { mirror: P.mirror })}</div><div id="sessBox"></div>`;
+    afterRender(P.body);
+  } catch (err) { P.body.innerHTML = `<div class="err">${h(err.message)}</div>`; }
+}
+async function refreshMirror() {
+  if (!PANEL?.mirror) return;
+  const m = await api(`mirror?channel=${PANEL.mirror.channelId}&message=${PANEL.mirror.messageId}`).catch(() => null);
+  const box = PANEL?.body.querySelector('#mirrorBox');
+  if (m && box) { PANEL.mirrorView = m; box.innerHTML = renderMessage(m, m, { mirror: PANEL.mirror }); afterRender(box); }
+}
+
+function showSession(v) {
+  if (!PANEL) return;
+  PANEL.session = v.id;
+  Object.assign(USERS, v.users || {});
+  PANEL.ctx = v;
+  const box = PANEL.body.querySelector('#sessBox') || PANEL.body;
+  const modal = v.modal ? renderModal(v.modal) : '';
+  const msgs = v.messages.map(m => renderMessage(m, v, { session: v.id, key: m.key })).join('');
+  box.innerHTML = (v.error ? `<div class="err" style="margin-bottom:12px">${h(v.error)}</div>` : '') + msgs + modal +
+    (v.running ? '<div class="dim small"><span class="spinner"></span>Still working…</div>' : '') +
+    (!msgs && !modal && !v.running ? '<div class="dim">Done.</div>' : '');
+  afterRender(box);
+  const modalEl = box.querySelector('.modalform');
+  if (modalEl) modalEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  clearTimeout(PANEL.poll);
+  const busy = v.running || v.messages.some(m => m.thinking || /^⏳/.test(m.content || ''));
+  if (busy) PANEL.poll = setTimeout(async () => {
+    if (!PANEL || PANEL.session !== v.id) return;
+    const nv = await api('session/' + v.id).catch(() => null);
+    if (nv && PANEL) { showSession(nv); refreshMirror(); }
+  }, 2000);
+}
+
+function renderModal(mj) {
+  const inputs = [];
+  for (const row of mj.components || []) {
+    const comps = row.type === 18 ? [{ ...row.component, label: row.label, description: row.description }] : (row.components || []);
+    for (const c of comps) if (c?.custom_id) inputs.push(c);
+  }
+  return `<form class="modalform"><h3>${h(mj.title || 'Form')}</h3>
+    ${inputs.map(c => `<div class="field"><label>${h(c.label || c.custom_id)}${c.required !== false ? '<span class="req">*</span>' : ''}</label>${c.description ? `<div class="help">${h(c.description)}</div>` : ''}
+      ${c.style === 2 ? `<textarea name="${h(c.custom_id)}" ${c.max_length ? `maxlength="${c.max_length}"` : ''} placeholder="${h(c.placeholder || '')}">${h(c.value || '')}</textarea>`
+        : `<input type="text" name="${h(c.custom_id)}" value="${h(c.value || '')}" ${c.max_length ? `maxlength="${c.max_length}"` : ''} placeholder="${h(c.placeholder || '')}">`}</div>`).join('')}
+    <div class="row between"><span></span><button class="btn primary" type="submit">Submit</button></div></form>`;
+}
+
+function afterRender(root) {
+  bindMemberPickers(root);
+  fillGuildSelects(root);
+  // buttons + menus
+  root.querySelectorAll('.dmsg').forEach(el => {
+    const where = JSON.parse(el.dataset.where);
+    el.querySelectorAll('[data-c]').forEach(ctl => {
+      const [ri, ci] = ctl.dataset.c.split('.').map(Number);
+      const msg = whereMessage(where, el);
+      const comp = msg?.components?.[ri]?.components?.[ci];
+      if (!comp) return;
+      const fire = async (values, btnEl) => {
+        if (btnEl) { btnEl.disabled = true; }
+        try {
+          let v;
+          if (where.mirror) v = await api('mirror/click', { method: 'POST', body: { ...where.mirror, customId: comp.custom_id, values } });
+          else v = await api(`session/${where.session}/click`, { method: 'POST', body: { messageKey: where.key, customId: comp.custom_id, values } });
+          PANEL.changed = true;
+          showSession(v);
+          refreshMirror();
+        } catch (err) { toast(err.message, true); if (btnEl) btnEl.disabled = false; }
+      };
+      if (ctl.tagName === 'BUTTON') ctl.onclick = () => fire(undefined, ctl);
+      else {
+        const go = ctl.querySelector('[data-go-sel]');
+        if (go) go.onclick = () => {
+          let values = [];
+          const pick = ctl.querySelector('.pick'); const sel = ctl.querySelector('select'); const checks = ctl.querySelectorAll('input[type=checkbox]:checked');
+          if (pick) values = (pick.values || []).map(v => v.id);
+          else if (checks.length) values = [...checks].map(c => c.value);
+          else if (sel) values = [...sel.selectedOptions].map(o => o.value).filter(Boolean);
+          if (values.length < (comp.min_values ?? 1)) return toast(`Pick at least ${comp.min_values ?? 1}`, true);
+          fire(values, go);
+        };
+      }
+    });
+  });
+  const mf = root.querySelector('.modalform');
+  if (mf) mf.onsubmit = async e => {
+    e.preventDefault();
+    const values = {};
+    mf.querySelectorAll('[name]').forEach(i => values[i.name] = i.value);
+    const btn = e.submitter; if (btn) btn.disabled = true;
+    try { const v = await api(`session/${PANEL.session}/modal`, { method: 'POST', body: { values } }); PANEL.changed = true; showSession(v); refreshMirror(); }
+    catch (err) { toast(err.message, true); if (btn) btn.disabled = false; }
+  };
+}
+function whereMessage(where, el) {
+  if (where.mirror) return PANEL?.mirrorView || (PANEL?.ctx?.messageId ? PANEL.ctx : null);
+  return PANEL?.ctx?.messages?.find(m => m.key === where.key);
+}
+
+async function loadPayCards(box) {
+  try {
+    const d = await api('pay-cards');
+    if (!d.cards.length) { box.innerHTML = '<div class="empty">No open review cards — run /pay-calculate to make them.</div>'; return; }
+    box.innerHTML = `<p class="dim small" style="margin-top:0">Live cards from the pay review channel. Buttons press the real buttons.</p>` +
+      d.cards.map(c => `<div class="item"><div class="md">${c.embeds[0]?.title ? `<b>${md(c.embeds[0].title, d)}</b>` : md((c.content || '').split('\n')[0], d)}</div><div class="acts"><button class="btn sm" data-mirror="${h(c.channelId)}/${h(c.messageId)}" data-title="Pay review">Open card</button></div></div>`).join('');
+  } catch (err) { box.innerHTML = `<div class="err">${h(err.message)}</div>`; }
+}
+
 // ── Start ──
 function showLogin() {
   ME = null;
@@ -572,6 +1016,7 @@ function showLogin() {
     $('#meRole').textContent = ME.leadership ? 'Leadership' : 'Staff';
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
+    COMMANDS = await api('commands').catch(() => []);
     route();
   } catch (err) {
     if (err.message !== 'login') { showLogin(); }
