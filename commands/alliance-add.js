@@ -57,7 +57,10 @@ module.exports = {
                 .setDescription('Roblox link of the alliance'))
         .addStringOption(option =>
             option.setName('alliance_server_link')
-                .setDescription('Their alliance server link (team members only)')),
+                .setDescription('Their alliance server link (team members only)'))
+        .addUserOption(option =>
+            option.setName('made_by')
+                .setDescription('Staff member who made this alliance (counts toward their quota). Default: you')),
 
     async execute(interaction, client) {
         await interaction.deferReply({ ephemeral: true });
@@ -70,6 +73,7 @@ module.exports = {
             const allianceServerLink = interaction.options.getString('alliance_server_link') || 'N/A';
             const theirRep1 = interaction.options.getMember('their_rep_1');
             const theirRep2 = interaction.options.getMember('their_rep_2');
+            const madeBy = interaction.options.getUser('made_by') || interaction.user;
 
             const existing = await findAlliance(groupName);
             if (existing) {
@@ -186,7 +190,8 @@ We're so excited to be working together and building a strong relationship.
                     { name: 'Alliance Server Link', value: allianceServerLink },
                     { name: 'Channel', value: `<#${channel.id}>` },
                     { name: 'Their Role', value: `<@&${theirRole.id}>` },
-                    { name: 'Added By', value: interaction.user.tag }
+                    { name: 'Added By', value: interaction.user.tag },
+                    ...(madeBy.id !== interaction.user.id ? [{ name: 'Made By (quota credit)', value: `<@${madeBy.id}> (${madeBy.tag})` }] : [])
                 )
                 .setTimestamp();
 
@@ -210,7 +215,7 @@ We're so excited to be working together and building a strong relationship.
                 strikes: [],
                 theirRepIds: [theirRep1?.id, theirRep2?.id].filter(Boolean),
                 ourRepIds,
-                addedBy: interaction.user.id, // counts toward their alliance quota on the pay card
+                addedBy: madeBy.id, // counts toward their alliance quota on the pay card (made_by, or whoever ran it)
                 addedAt: new Date()
             });
 
