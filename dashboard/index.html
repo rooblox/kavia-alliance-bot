@@ -270,6 +270,12 @@ nav.bottom button.on{background:linear-gradient(180deg,rgba(163,107,255,.3),rgba
 .stat:hover{transform:translateY(-3px);box-shadow:0 14px 30px rgba(0,0,0,.35);border-color:var(--c)}
 .stat .si{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;font-size:17px;background:color-mix(in srgb,var(--c,#a36bff) 22%,transparent);margin-bottom:8px}
 .stat .n{font-size:32px;font-weight:800;letter-spacing:-.5px}
+[data-stat]{cursor:pointer}
+[data-stat]::after{transition:opacity .2s}
+[data-stat] .l::after{content:" →";opacity:0;transition:opacity .2s}
+[data-stat]:hover .l::after,[data-stat]:focus-visible .l::after{opacity:1}
+[data-stat]:focus-visible{outline:2px solid var(--c);outline-offset:2px}
+[data-stat]:active{transform:translateY(-1px) scale(.99)}
 .s-purple{--c:#a36bff}.s-orange{--c:#ff8a4d}.s-blue{--c:#4da3ff}.s-red{--c:#ff5c7a}.s-gold{--c:#ffb84d}
 .stat.alert .n{color:var(--c)}
 .stat.alert{border-color:color-mix(in srgb,var(--c) 45%,var(--line))}
@@ -447,11 +453,11 @@ async function pageOverview(view) {
       <div class="hero-acts"><a class="btn hero-btn" href="#/alliances">🤝 Alliances</a><a class="btn hero-btn" href="#/commands">⚡ Commands</a></div>
     </div>
     <div class="grid stats">
-      <div class="stat s-purple"><div class="si">🤝</div><div class="l">Alliances</div><div class="n" data-count="${c.alliances}">0</div></div>
-      <div class="stat s-orange ${c.openAlerts ? 'alert' : ''}"><div class="si">🚪</div><div class="l">Reps left — not seen</div><div class="n" data-count="${c.openAlerts}">0</div></div>
-      <div class="stat s-blue ${c.openRequests ? 'alert' : ''}"><div class="si">📨</div><div class="l">Open rep requests</div><div class="n" data-count="${c.openRequests}">0</div></div>
-      <div class="stat s-red"><div class="si">⚠️</div><div class="l">Active strikes</div><div class="n" data-count="${c.activeStrikes}">0</div></div>
-      <div class="stat s-gold ${c.missingReps ? 'alert' : ''}"><div class="si">🧩</div><div class="l">Missing a rep</div><div class="n" data-count="${c.missingReps}">0</div></div>
+      <div class="stat s-purple" data-stat="alliances" role="link" tabindex="0"><div class="si">🤝</div><div class="l">Alliances</div><div class="n" data-count="${c.alliances}">0</div></div>
+      <div class="stat s-orange ${c.openAlerts ? 'alert' : ''}" data-stat="left" role="link" tabindex="0"><div class="si">🚪</div><div class="l">Reps left — not seen</div><div class="n" data-count="${c.openAlerts}">0</div></div>
+      <div class="stat s-blue ${c.openRequests ? 'alert' : ''}" data-stat="requests" role="link" tabindex="0"><div class="si">📨</div><div class="l">Open rep requests</div><div class="n" data-count="${c.openRequests}">0</div></div>
+      <div class="stat s-red" data-stat="strikes" role="link" tabindex="0"><div class="si">⚠️</div><div class="l">Active strikes</div><div class="n" data-count="${c.activeStrikes}">0</div></div>
+      <div class="stat s-gold ${c.missingReps ? 'alert' : ''}" data-stat="missing" role="link" tabindex="0"><div class="si">🧩</div><div class="l">Missing a rep</div><div class="n" data-count="${c.missingReps}">0</div></div>
     </div>
     <div class="grid two">
       <div class="card"><h2>Alliances per team</h2><div class="bars">${teams.map(([k, v]) => `<div class="bar"><span class="k">${h(k)}</span><span class="track"><span class="fill ${/Team (\d)/.test(k) ? 'f' + k.match(/Team (\d)/)[1] : ''}" style="display:block;width:${(v / max) * 100}%"></span></span><span class="v">${v}</span></div>`).join('') || '<div class="empty">No alliances yet</div>'}</div></div>
@@ -460,6 +466,19 @@ async function pageOverview(view) {
     <div class="card"><div class="row between"><h2>Latest rep requests</h2><a href="#/reps" class="small">See all →</a></div>${d.recentRequests.map(requestItem).join('') || '<div class="empty">No rep requests yet</div>'}</div>`;
   bindAlertButtons(view, () => pageOverview(view));
   countUp(view);
+  // Stat cards open the matching list, already filtered
+  const STAT_GO = {
+    alliances: () => { allianceFilter = { q: '', team: '', flag: '' }; location.hash = '#/alliances'; },
+    strikes:   () => { allianceFilter = { q: '', team: '', flag: 'strikes' }; location.hash = '#/alliances'; },
+    missing:   () => { allianceFilter = { q: '', team: '', flag: 'missing' }; location.hash = '#/alliances'; },
+    left:      () => { repsTab = 'left'; repsOpenOnly = true; location.hash = '#/reps'; },
+    requests:  () => { repsTab = 'req'; repsOpenOnly = true; location.hash = '#/reps'; }
+  };
+  view.querySelectorAll('[data-stat]').forEach(el => {
+    const go = STAT_GO[el.dataset.stat];
+    el.onclick = go;
+    el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+  });
 }
 function greeting() {
   const hr = new Date().getHours();
